@@ -1,0 +1,25 @@
+{
+  "title": "SpectralGrassmannLM: Stabilizing Grassmann-Inspired Sequence Models with Regularized Covariance Operators, Cayley Rotations, and Multi-Slot Memory (Paper 1 Release)",
+  "upload_type": "software",
+  "description": "Research software and reproducibility artifacts for SpectralGrassmannLM, a 12M-parameter Grassmann-inspired, attention-free language model and systems-feasibility study. The architecture replaces normalized Plücker wedge features with Tikhonov-filtered positive-semidefinite uncentered scatter operators, 3x3 push-through Gram solves, learned SO(r) Cayley lag rotations, and eight gated exponential-moving-average memory slots. The six-layer model uses 18.0 KiB of logical FP32 persistent decoding state per sequence, excluding weights and temporary allocations. The release includes source code, the Paper 1 manuscript (PDF and LaTeX), pedagogical mathematical primers, deterministic verification tests, and JSON experimental telemetry.",
+  "creators": [
+    {
+      "name": "Viviano, Gregory J.",
+      "orcid": "0009-0004-9652-282X"
+    }
+  ],
+  "license": "mit",
+  "keywords": [
+    "sequence modeling",
+    "attention-free language models",
+    "recurrent neural networks",
+    "Grassmannian geometry",
+    "positive semidefinite operators",
+    "Tikhonov regularization",
+    "Cayley transform",
+    "multi-slot recurrent memory",
+    "associative parallel scan",
+    "reproducible research",
+    "PyTorch"
+  ]
+}

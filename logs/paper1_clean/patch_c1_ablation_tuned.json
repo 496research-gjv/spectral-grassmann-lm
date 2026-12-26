@@ -1,0 +1,111 @@
+{
+  "epochs": 12,
+  "lr": 0.001,
+  "dropout": 0.2,
+  "use_final_ln": false,
+  "cells": {
+    "M0_Full": {
+      "rotors": true,
+      "slots": 8,
+      "spectral": true,
+      "reused_from": "wikitext_multiseed_clean.json",
+      "per_seed": {
+        "42": {
+          "seed": 42,
+          "val_ppl": 344.16,
+          "test_ppl": 358.66
+        },
+        "1337": {
+          "seed": 1337,
+          "val_ppl": 332.25,
+          "test_ppl": 349.25
+        },
+        "2026": {
+          "seed": 2026,
+          "val_ppl": 342.41,
+          "test_ppl": 357.89
+        }
+      },
+      "val_mean": 339.61,
+      "val_std": 6.43,
+      "test_mean": 355.27,
+      "test_std": 5.22
+    },
+    "M1_NoRotors": {
+      "rotors": false,
+      "slots": 8,
+      "spectral": true,
+      "per_seed": {
+        "42": {
+          "seed": 42,
+          "val_ppl": 349.41,
+          "test_ppl": 365.98,
+          "elapsed_mins": 16.17
+        }
+      },
+      "val_mean": 349.41,
+      "val_std": 0.0,
+      "test_mean": 365.98,
+      "test_std": 0.0
+    },
+    "M2_SingleSlot": {
+      "rotors": true,
+      "slots": 1,
+      "spectral": true,
+      "per_seed": {
+        "42": {
+          "seed": 42,
+          "val_ppl": 335.41,
+          "test_ppl": 348.59,
+          "elapsed_mins": 17.94
+        }
+      },
+      "val_mean": 335.41,
+      "val_std": 0.0,
+      "test_mean": 348.59,
+      "test_std": 0.0
+    },
+    "M3_NoSpectral": {
+      "rotors": true,
+      "slots": 8,
+      "spectral": false,
+      "per_seed": {
+        "42": {
+          "seed": 42,
+          "val_ppl": 339.95,
+          "test_ppl": 360.69,
+          "elapsed_mins": 18.84
+        }
+      },
+      "val_mean": 339.95,
+      "val_std": 0.0,
+      "test_mean": 360.69,
+      "test_std": 0.0
+    },
+    "M5_NoRot_NoSpc": {
+      "rotors": false,
+      "slots": 8,
+      "spectral": false,
+      "per_seed": {
+        "42": {
+          "seed": 42,
+          "val_ppl": 340.41,
+          "test_ppl": 357.09,
+          "elapsed_mins": 14.45
+        }
+      },
+      "val_mean": 340.41,
+      "val_std": 0.0,
+      "test_mean": 357.09,
+      "test_std": 0.0
+    }
+  },
+  "scrambling_M1_NoRotors_s42": {
+    "clean_ce": 5.8563,
+    "clean_ppl": 349.41,
+    "scrambled_ce": 9.0047,
+    "scrambled_ppl": 8141.15,
+    "delta_ppl": 7791.73,
+    "relative_increase_pct": 2230.0
+  }
+}

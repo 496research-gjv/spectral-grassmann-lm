@@ -1,0 +1,113 @@
+{
+  "Spectral_step_FP32": {
+    "128": {
+      "decode_tok_s": 41.7,
+      "decode_tok_s_std": 0.3,
+      "ms_per_tok": 23.969,
+      "peak_alloc_mb": 54.1,
+      "n_repeats": 5
+    },
+    "512": {
+      "decode_tok_s": 41.7,
+      "decode_tok_s_std": 0.1,
+      "ms_per_tok": 23.991,
+      "peak_alloc_mb": 54.1,
+      "n_repeats": 5
+    },
+    "1024": {
+      "decode_tok_s": 41.3,
+      "decode_tok_s_std": 0.1,
+      "ms_per_tok": 24.215,
+      "peak_alloc_mb": 54.1,
+      "n_repeats": 5
+    },
+    "2048": {
+      "decode_tok_s": 41.2,
+      "decode_tok_s_std": 0.2,
+      "ms_per_tok": 24.264,
+      "peak_alloc_mb": 54.1,
+      "n_repeats": 5
+    },
+    "4096": {
+      "decode_tok_s": 41.4,
+      "decode_tok_s_std": 0.1,
+      "ms_per_tok": 24.131,
+      "peak_alloc_mb": 54.1,
+      "n_repeats": 5
+    }
+  },
+  "GLA_step_FP32": {
+    "128": {
+      "decode_tok_s": 380.1,
+      "decode_tok_s_std": 81.5,
+      "ms_per_tok": 2.77,
+      "peak_alloc_mb": 61.2,
+      "n_repeats": 5
+    },
+    "512": {
+      "decode_tok_s": 410.2,
+      "decode_tok_s_std": 17.7,
+      "ms_per_tok": 2.442,
+      "peak_alloc_mb": 61.2,
+      "n_repeats": 5
+    },
+    "1024": {
+      "decode_tok_s": 420.3,
+      "decode_tok_s_std": 36.1,
+      "ms_per_tok": 2.393,
+      "peak_alloc_mb": 61.2,
+      "n_repeats": 5
+    },
+    "2048": {
+      "decode_tok_s": 413.2,
+      "decode_tok_s_std": 17.0,
+      "ms_per_tok": 2.423,
+      "peak_alloc_mb": 61.2,
+      "n_repeats": 5
+    },
+    "4096": {
+      "decode_tok_s": 388.7,
+      "decode_tok_s_std": 83.9,
+      "ms_per_tok": 2.712,
+      "peak_alloc_mb": 61.2,
+      "n_repeats": 5
+    }
+  },
+  "Transformer_KV_step_FP32": {
+    "128": {
+      "decode_tok_s": 496.0,
+      "decode_tok_s_std": 49.5,
+      "ms_per_tok": 2.033,
+      "peak_alloc_mb": 66.5,
+      "n_repeats": 5
+    },
+    "512": {
+      "decode_tok_s": 441.5,
+      "decode_tok_s_std": 136.9,
+      "ms_per_tok": 2.571,
+      "peak_alloc_mb": 82.6,
+      "n_repeats": 5
+    },
+    "1024": {
+      "decode_tok_s": 402.5,
+      "decode_tok_s_std": 52.4,
+      "ms_per_tok": 2.525,
+      "peak_alloc_mb": 109.3,
+      "n_repeats": 5
+    },
+    "2048": {
+      "decode_tok_s": 337.2,
+      "decode_tok_s_std": 46.9,
+      "ms_per_tok": 3.023,
+      "peak_alloc_mb": 145.2,
+      "n_repeats": 5
+    },
+    "4096": {
+      "decode_tok_s": 215.3,
+      "decode_tok_s_std": 1.7,
+      "ms_per_tok": 4.645,
+      "peak_alloc_mb": 229.2,
+      "n_repeats": 5
+    }
+  }
+}

@@ -1,0 +1,574 @@
+\documentclass[11pt]{article}
+\usepackage{amsmath, amssymb}
+\usepackage{graphicx}
+\setlength{\emergencystretch}{2em}
+
+\setlength{\textwidth}{6.5in}
+\setlength{\textheight}{9.0in}
+\setlength{\oddsidemargin}{0.0in}
+\setlength{\evensidemargin}{0.0in}
+\setlength{\topmargin}{-0.5in}
+
+\title{\textbf{Stabilizing Grassmann-Inspired Sequence Models with Regularized\\Covariance Operators, Cayley Rotations, and Multi-Slot Memory}\\[0.3em]\large Paper 1 of the Spectral-Grassmann Trilogy}
+\author{\textbf{Gregory J. Viviano}\\Independent Systems Research\\\texttt{496research@gmail.com}}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Linear-time sequence models---including State Space Models, linear attention, and geometric approaches such as Grassmann Flows (Chong, 2025)---promise constant $\mathcal{O}(1)$ inference memory over the growing Transformer KV-cache. Because Grassmann Flows operate on fixed local windows ($\mathcal{W} \le 16$), extending subspace accumulation to capture long-range context in $\mathcal{O}(1)$ memory introduces three structural hazards: $\mathcal{O}(1/\theta)$ collinearity gradient amplification, order-blindness under naive symmetric aggregation, and non-closure under linear scans.
+
+To preserve Chong's geometric approach---encoding token interactions as compact, inspectable subspace operators with explicit spectral and norm-preserving invariants---while resolving these hazards, we introduce \textbf{SpectralGrassmannLM}. Moving into the convex Positive Semi-Definite (PSD) cone, each layer combines: (1) a \emph{Tikhonov spectral filter} bounding solve conditioning; (2) the \emph{push-through Gram identity}, shrinking local solves from $8\times 8$ to $3\times 3$; and (3) \emph{orthogonal Cayley rotations} introducing local order sensitivity, paired with eight gated exponential moving average (EMA) memory slots trained via parallel associative scan with a constant $18.0\,\text{KiB}$ recurrent state.
+
+We evaluate \texttt{SpectralGrassmannLM} at $12\text{M}$ parameters on Wikitext-2 across three dimensions. First, at matched $\text{LR}=2\times 10^{-3}$ ($3$ seeds), it improves held-out test perplexity over our \texttt{ChongGrassmannLM} baseline ($276.50$ vs.\ $322.00$) with fewer parameters, while trailing a Post-LN \texttt{TransformerLM} ($246.05$). Second, on a higher-LR stability sweep (Seed~42), Post-LN \texttt{TransformerLM} collapses above $2\times 10^{-3}$ whereas \texttt{SpectralGrassmannLM} trains cleanly to $235.12$ test PPL at $4\times 10^{-3}$. Third, during steady-state autoregressive decoding (after a $32$-token warmup for our $L$-invariant recurrent state), our eager PyTorch implementation holds a flat $54.1\,\text{MiB}$ VRAM footprint---$4.24\times$ lower than our \texttt{torch.cat} KV-cached \texttt{TransformerLM} after an $L=4{,}096$ prefill ($229.2\,\text{MiB}$)---with higher eager latency left for future kernel optimization.
+
+\smallskip\noindent\textbf{Code and logs:} \texttt{https://github.com/496research-gjv/spectral-grassmann-lm}
+\end{abstract}
+
+\section{Introduction: The Memory Wall}
+
+During long-context autoregressive decoding, the primary inference bottleneck of the Transformer architecture (Vaswani et al., 2017) is not quadratic compute, but its \textbf{$\mathcal{O}(L)$ Key-Value (KV) cache}. Because autoregressive decoding must retain and stream key-value states for all prior tokens, long contexts quickly become memory-bandwidth bound.
+
+This memory wall has driven interest in linear-time alternatives, including State Space Models (Mamba; Gu \& Dao, 2023), fast-weight linear attention (Schlag et al., 2021), Gated Linear Attention (GLA; Yang et al., 2024), and Gated Slot Attention (GSA; Zhang et al., 2024). Taking a geometric direction, Chong~(2025) introduced \emph{Grassmann Flows} (\texttt{GrassmannLM}), representing local token interactions as 2D subspaces on the Grassmann manifold $\mathrm{Gr}(2, r)$ via Pl\"ucker coordinates rather than decaying scalar states.
+
+\paragraph{Motivation (Why Depart from Raw Pl\"ucker Coordinates?):} Chong's geometric framing is attractive because it replaces unstructured $L \times L$ attention matrices with compact subspace descriptors, but deploying it as a general-purpose recurrent backbone runs into two practical barriers: (1) extending Pl\"ucker coordinates beyond fixed local lags ($\mathcal{W} \le 16$) into linear recurrent memory leaves the Grassmannian without nonlinear re-projection, and (2) materializing and L2-normalizing $\binom{32}{2}=496$ pairwise Pl\"ucker coordinates across six offsets incurs high memory-bandwidth cost (Table~5) alongside $\mathcal{O}(1/\theta)$ collinearity gradient amplification (Table~4). Our goal in this paper is to preserve Chong's subspace-interaction intuition while moving into the convex Positive Semi-Definite (PSD) cone---where local $3\times 3$ ridge-damped operators, $\mathrm{SO}(r)$ word-order rotations, and global $\mathcal{O}(1)$ multi-slot EMA scans compose cleanly in a single layer. This study serves as the foundational feasibility gate: before investing in custom GPU kernels or multi-billion-token scaling, we test whether this pivoted PSD operator trains stably, improves decisively over Chong on Chong's own Wikitext-2 benchmark, and holds flat $\mathcal{O}(1)$ decoding memory on physical hardware.
+
+\paragraph{Terminology \& Lineage Note:} We retain \texttt{Grassmann} in \texttt{SpectralGrassmannLM} solely to mark its lineage from Chong~(2025); our layer operates in the convex PSD cone rather than on classical Grassmann manifolds.
+
+\paragraph{Contributions \& Roadmap:}
+\begin{enumerate}
+    \item \textbf{Design-space hazards (Section~2):} Isolates three structural failure modes when extending Pl\"ucker subspace layers to recurrent sequence modeling---$\mathcal{O}(1/\theta)$ collinearity gradient amplification, permutation blindness under naive symmetric aggregation, and non-closure under linear scans.
+    \item \textbf{Stabilized PSD operator \& reference code (Sections~3--4):} Formulates the \texttt{SpectralGrassmannLM} architecture with Tikhonov ridge filtering, $3\times 3$ push-through local solves, $\mathrm{SO}(r)$ Cayley rotations, and $J=8$ gated EMA memory slots ($18.0\,\text{KiB}$ constant state), alongside minimal PyTorch reference code.
+    \item \textbf{Empirical \& systems evaluation at $12\text{M}$ parameters (Section~5):} Benchmarks matched 3-seed perplexity on Wikitext-2 (chosen to ground our head-to-head comparison directly in Chong's evaluation benchmark), higher-LR stability ($3\times 10^{-3}\text{--}4\times 10^{-3}$), component ablations, 3-seed Multi-Query Associative Recall (MQAR) sensitivity, mixed-precision collinearity stress, and measured $B=1$ autoregressive \texttt{step()} decode memory across $L=128 \to 4{,}096$.
+\end{enumerate}
+
+\section{Design-Space Autopsy: Hazards of Unregularized Subspace Extensions}
+
+Chong's formulation maps two reduced token vectors $u, v \in \mathbb{R}^r$ to their spanned 2D subspace $\mathrm{span}\{u, v\}$ on the Grassmann manifold $\mathrm{Gr}(2, r)$ using the exterior wedge product $u \wedge v$, parameterized by Pl\"ucker coordinates $p_{ij} = u_i v_j - u_j v_i$. While Chong's local-window layer trains stably in both \texttt{FP32} and \texttt{BF16} (Table~1), our goal of extending subspace representations into a recurrent long-range architecture exposes three structural hazards:
+
+\subsection{Hazard 1: Collinearity Gradient Amplification (The Parallelogram Hazard)}
+Geometrically, for unit vectors $\|u\|_2 = \|v\|_2 = 1$, the magnitude of the exterior product $\|u \wedge v\|_2 = \sin\theta$ equals the area of the 2D parallelogram spanned by $u$ and $v$. In natural language, semantically adjacent tokens can share highly correlated embeddings ($\cos \theta \to 1$). As unit vectors approach collinearity, the parallelogram area vanishes toward zero (an $\mathcal{O}(1/\theta)$ gradient scaling generic to L2 normalization of any vanishing vector).
+
+The following snippet demonstrates how this mathematical operation behaves in PyTorch:
+
+\begin{verbatim}
+# --- Chong (2025) Wedge Product & Normalization Hazard ---
+# u, v: Unit-normalized token vectors of shape [r=8] (||u||=||v||=1)
+# Geometric interpretation: Signed area of projected 2D parallelograms
+idx_i, idx_j = torch.triu_indices(8, 8, offset=1, device=u.device)
+p = u[idx_i] * v[idx_j] - u[idx_j] * v[idx_i]   # 28-D Plucker coordinates
+area = torch.norm(p, p=2)                       # Area = sin(theta) (unit u,v)
+
+# THE HAZARD: When tokens are semantically collinear (cos(theta) -> 1),
+# area -> 0.0. Clamping prevents division-by-zero on the forward pass,
+# but freezes the denominator below eps (capping gradient amplification
+# at O(1/eps) rather than eliminating it):
+p_normalized = p / torch.clamp(area, min=1e-5)  # Ill-conditioned denominator!
+\end{verbatim}
+
+When two token vectors point in nearly the same direction (small angle $\theta$), dividing by their tiny parallelogram area causes backward gradient norms to grow as $\mathcal{O}(1/\theta)$ across \emph{all} precisions (\texttt{FP32}, \texttt{BF16}, and \texttt{FP16}). That growth stops only when either the $\epsilon$ clamp engages or \texttt{BF16}/\texttt{FP16} runs out of precision and rounds the two vectors to be identical (Table~4).
+
+\subsection{Hazard 2: Word-Order Blindness in Naive Symmetric Extensions}
+Chong's pairwise exterior wedge product $u \wedge v = -(v \wedge u)$ is antisymmetric, so swapping the two tokens flips the sign and preserves pairwise order. However, if we leave Pl\"ucker wedges behind and naively switch to symmetric outer-product sums $\sum_t z_t z_t^\top$ (or sign-discarding pooling), that order sensitivity disappears: because $A + B = B + A$, rearranging the same words produces the exact same matrix, destroying word-order information. The following unit test highlights this design-space hazard in unpositioned covariance accumulators:
+
+\begin{verbatim}
+# --- The Order-Blindness Hazard in Naive Outer-Product Models ---
+z_dog   = torch.randn(8) # Random token embedding for "dog"
+z_bites = torch.randn(8) # Random token embedding for "bites"
+z_man   = torch.randn(8) # Random token embedding for "man"
+
+# In naive covariance models, matrix addition is completely commutative:
+S_dog_bites_man = (torch.outer(z_dog, z_dog) + torch.outer(z_bites, z_bites)
+                   + torch.outer(z_man, z_man))
+S_man_bites_dog = (torch.outer(z_man, z_man) + torch.outer(z_bites, z_bites)
+                   + torch.outer(z_dog, z_dog))
+
+# THE FAILURE: The model produces the IDENTICAL internal state for both phrases:
+assert torch.equal(S_dog_bites_man, S_man_bites_dog) # Word order is lost!
+\end{verbatim}
+
+Without explicit positional transformations, a symmetric local window representation is order-blind: the phrase \emph{``dog bites man''} produces the identical local covariance matrix as \emph{``man bites dog''}. (Note that in global exponential moving average accumulators, Section~3.4, decay $\alpha^{t-s}$ already breaks order symmetry across distant steps; it is the unweighted local symmetric window, Section~3.3, that requires an explicit mechanism to preserve word order.)
+
+\subsection{Hazard 3: Non-Closure Under Linear Aggregation}
+Valid Pl\"ucker coordinates must satisfy the quadratic \emph{Grassmann--Pl\"ucker relations} characterizing decomposable 2D subspaces. Chong's local layer averages normalized Pl\"ucker vectors across $\mathcal{W}$ before projecting them out. Although arbitrary linear combinations remain associative in the ambient exterior-power vector space, a linear EMA update ($p_{\mathrm{accum}} = \alpha p_1 + \beta p_2$) generally leaves the Grassmannian; preserving valid subspace states would require nonlinear re-projection at every step, breaking $\mathcal{O}(\log L)$ associative parallel scans.
+
+\section{The Engineering Architecture: From Manifolds to Covariances}
+
+We resolve these design-space hazards by transitioning from the nonlinear Grassmann manifold into the convex \textbf{Ambient Positive Semi-Definite (PSD) Cone} $\mathrm{Sym}_r^+(\mathbb{R})$ (the familiar space of streaming sample covariance matrices)---a space closed under non-negative linear EMA accumulation that accommodates all matrix ranks smoothly without manifold singularities. Like a standard Transformer, \texttt{SpectralGrassmannLM} stacks $L_{\mathrm{layers}}=6$ residual blocks, replacing self-attention with our PSD mixing layer. Inside each layer, each token's 256-dimensional working vector $h_t \in \mathbb{R}^d$ is compressed by a learned projection $W_{\mathrm{red}}$ into an 8-dimensional unit direction vector $z_t = \operatorname{normalize}(W_{\mathrm{red}} h_t, p=2) \in \mathbb{R}^r$ ($r=8$)---keeping downstream covariance matrices compact ($8\times 8$) and giving every token equal unit energy. This shared vector feeds both the local and global branches through three classical linear-algebra mechanisms (Sections~3.1--3.3), paired with a global multi-slot memory scan (Section~3.4), as summarized in Figure~1 and the notation reference below:
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\textwidth]{fig1_architecture.pdf}
+\caption{\textbf{Single \texttt{SpectralGrassmannLM} Layer Architecture ($d=256, r=8, k=3, J=8$).} Each token state $h_t$ is compressed and $L_2$-normalized into $z_t \in \mathbb{R}^8$, feeding two parallel PSD branches: Branch~2A (local $3\times 3$ push-through Tikhonov solves over Cayley-rotated windows; $6.0\,\text{KiB}$ ring buffer) and Branch~2B ($J=8$ gated EMA slots via associative parallel scan with readout-only trace normalization and $8\times 8$ Tikhonov solves; $12.0\,\text{KiB}$ state). Both $36$-D $\operatorname{vech}_{\mathrm{iso}}$ descriptors fuse via a learned residual gate $\Gamma_t$ into a Post-LN FFN.}
+\label{fig:architecture}
+\end{figure}
+
+\paragraph{Notation Quick-Reference (Section~3):}
+\begin{center}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{|l|l|l|}
+\hline
+\textbf{Symbol} & \textbf{Value / Shape} & \textbf{Role in Layer} \\
+\hline
+$d,\; r,\; L_{\mathrm{layers}}$ & $256,\; 8,\; 6$ & Model width, reduced PSD rank ($r=16$ in MQAR), layer count \\
+$z_t$ & $\mathbb{R}^{r}$, $\|z_t\|_2 = 1$ & Shared $L_2$-normalized reduced token vector, $\operatorname{normalize}(W_{\mathrm{red}} h_t, p=2)$ \\
+$k,\; \mathcal{W},\; \Delta,\; \ell$ & $3,\; \{1,2,4,8,12,16\}$ & Local frame width, offset schedule, stride $\Delta \in \mathcal{W}$, slot index $\ell \in \{0,1,2\}$ \\
+$Z_{t,\Delta},\; S$ & $\mathbb{R}^{r \times k},\; \mathbb{R}^{r \times r}$ & Rotated local token frame and PSD scatter matrix $S = Z Z^\top$ \\
+$\gamma,\; P_\gamma(S)$ & $\gamma > 10^{-3},\; \mathbb{R}^{r \times r}$ & Learnable Tikhonov ridge ($\operatorname{softplus}(\theta_\gamma)+10^{-3}$) and filter $S(S+\gamma I_r)^{-1}$ \\
+$A_\ell,\; R_\ell,\; Q_\ell$ & $\mathbb{R}^{r \times r},\; \mathrm{SO}(r)$ & Skew-symmetric generator, Cayley rotor $(I-A_\ell)^{-1}(I+A_\ell)$, cumulative $Q_\ell = Q_{\ell-1}R_\ell$ \\
+$J,\; S_{t,j},\; \tilde{S}_{t,j}$ & $8,\; \mathbb{R}^{r \times r}$ & Global memory slots, running EMA scatter state, and readout trace-normalized state \\
+$\alpha_{t,j},\; \pi_{t,j},\; \omega_{t,j}$ & $(0,0.999),\; \Delta^{J-1}$ & Input-dependent slot decay, softmax write router, and softmax read router \\
+$\operatorname{vech}_{\mathrm{iso}}(\cdot)$ & $\mathrm{Sym}_r(\mathbb{R}) \to \mathbb{R}^{36}$ & Isometric upper-triangular flattening (off-diagonals scaled by $\sqrt{2}$) \\
+\hline
+\end{tabular}%
+}
+\end{center}
+
+\subsection{Ambient PSD Relaxation and Tikhonov Spectral Operator}
+Instead of normalizing Pl\"ucker wedge products as in Chong~(2025), we stack the $k$ compressed token vectors in a window as columns of a frame $Z = [z_1, \dots, z_k] \in \mathbb{R}^{r \times k}$ and sum their outer products into an $r \times r$ scatter matrix $S = Z Z^\top = \sum_{i=1}^k z_i z_i^\top$ (an unnormalized sample covariance summarizing how features co-activate across the window). Because the cone of positive semi-definite matrices is closed under addition ($A \succeq 0, B \succeq 0 \Longrightarrow A + B \succeq 0$), state accumulation is closed under linear updates, decaying sums, and exponential moving averages---enabling $\mathcal{O}(\log L)$ parallel scans in training and $\mathcal{O}(1)$ recurrent updates at inference without costly manifold re-projection.
+
+However, a raw scatter matrix $S$ is necessarily rank-deficient in our local windows (rank at most $k=3$ inside $\mathbb{R}^8$, leaving at least five zero eigenvalues), and its scale can grow without bound under long-horizon EMA accumulation (Section~3.4) as $\alpha \to 1$. To obtain well-conditioned, bounded representations regardless of rank, we apply the \textbf{Tikhonov Spectral Operator} $P_\gamma(S) := S(S + \gamma I_r)^{-1}$ (Tikhonov \& Arsenin, 1977) with learnable parameter $\gamma > 0$. For practitioners coming from applied deep learning (e.g., Howard \& Gugger, 2020), this is the matrix-spectrum equivalent of the familiar L2 / Ridge penalty---the same ridge-stabilization trick used in ridge regression, inverse imaging, and ill-conditioned Recursive Least Squares (RLS) filters. Because $S$ is real symmetric, the Spectral Theorem yields an eigendecomposition $S = U \operatorname{diag}(\lambda_1, \dots, \lambda_r) U^\top$ with orthogonal eigenvectors $U$ and real eigenvalues $\lambda_i \ge 0$, under which the operator evaluates as:
+$$P_\gamma(S) = U \operatorname{diag}\left( \frac{\lambda_1}{\lambda_1 + \gamma}, \dots, \frac{\lambda_r}{\lambda_r + \gamma} \right) U^\top$$
+
+\paragraph{Operator vs.\ Projector Distinction:} Strictly speaking, $P_\gamma(S)$ is a \textbf{regularized spectral operator} rather than an orthogonal projector. A true orthogonal projector ($P^2 = P$) acts like a hard binary $\{0, 1\}$ switch (as in truncated SVD or hard PCA cutoffs), which becomes discontinuous---and destabilizes backpropagation---whenever eigenvalues cross the cutoff or the eigengap closes ($\lambda_k - \lambda_{k+1} \to 0$). By contrast, $P_\gamma(S)$ acts like a smooth, infinitely differentiable rational dimmer across the spectrum, mapping each raw eigenvalue $\lambda_i \ge 0$ to $\mu_i = \frac{\lambda_i}{\lambda_i + \gamma} \in [0, 1)$ (so $P_\gamma(S)^2 \neq P_\gamma(S)$):
+\begin{itemize}
+    \item \textbf{Strong signal ($\lambda_i \gg \gamma$):} $\mu_i \to 1.0$, smoothly soft-capping dominant directions without hard rank cutoffs.
+    \item \textbf{Weak noise ($\lambda_i \ll \gamma$):} $\mu_i \to 0.0$, smoothly shrinking noise and unpopulated dimensions.
+    \item \textbf{Global boundedness:} $0 \preceq P_\gamma(S) \prec I_r$ everywhere, while both inverted matrices---the primal resolvent $(S + \gamma I_r)$ and the $3\times 3$ dual Gram $(Z^\top Z + \gamma I_k)$---stay strictly positive definite regardless of rank.
+\end{itemize}
+
+\begin{verbatim}
+# --- Tikhonov Spectral Soft-Capping (Ridge Spectral Filter) ---
+# S: [r, r] positive semi-definite scatter matrix (e.g., [8, 8])
+# gamma: Learnable scalar regularizer > 0 (strictly positive via softplus)
+
+# Smooth rational transfer function: f(lambda) = lambda / (lambda + gamma)
+# - Dominant eigenvalues are soft-capped at 1.0 without hard thresholding.
+# - Near-zero noise directions smoothly attenuate toward 0.0.
+# - Regularized matrix (S + gamma * I) is strictly positive-definite.
+I_r = torch.eye(8, device=S.device, dtype=S.dtype)
+P_ambient = torch.linalg.solve(S + gamma * I_r, S)
+\end{verbatim}
+
+Formally, the following proposition quantifies why adding the ridge $\gamma I$ stabilizes both the filtered spectrum and the linear solve inverted in PyTorch:
+
+\paragraph{Proposition 1 (Condition Number Contraction of $P_\gamma(S)$ for Full-Rank $S$, and Bounded Resolvent Conditioning):} For any strictly positive definite covariance matrix $S \succ 0$ with extreme eigenvalues $\lambda_{\max} > \lambda_{\min} > 0$ and regularization $\gamma > 0$, the effective spectral condition number of the regularized operator $\kappa(P_\gamma(S)) = \frac{\mu_{\max}}{\mu_{\min}}$ strictly contracts relative to the condition number of the raw covariance matrix $\kappa(S) = \frac{\lambda_{\max}}{\lambda_{\min}}$:
+$$\kappa(P_\gamma(S)) = \frac{\frac{\lambda_{\max}}{\lambda_{\max} + \gamma}}{\frac{\lambda_{\min}}{\lambda_{\min} + \gamma}} = \frac{\lambda_{\max}}{\lambda_{\min}} \cdot \left(\frac{\lambda_{\min} + \gamma}{\lambda_{\max} + \gamma}\right) = \kappa(S) \cdot \left(\frac{\lambda_{\min} + \gamma}{\lambda_{\max} + \gamma}\right) < \kappa(S)$$
+Because $\lambda_{\min} < \lambda_{\max}$, the contraction ratio $\frac{\lambda_{\min} + \gamma}{\lambda_{\max} + \gamma} < 1$ strictly compresses the condition number whenever $S$ is positive definite with distinct extreme eigenvalues. In our local windows ($k=3$ tokens in $\mathbb{R}^8$, Section~3.2), however, $S = Z Z^\top$ is necessarily rank-deficient with at least five zero eigenvalues, so $\kappa(P_\gamma(S)) = \infty$. Crucially, this singularity does not make the regularized solve ill-posed: both $Z^\top Z + \gamma I_k$ and $S + \gamma I_r$ remain strictly positive definite for any $\gamma > 0$ with bounded condition number $\kappa \le 1 + \|Z\|_2^2 / \gamma$ (and in our implementation, where $\gamma = \operatorname{softplus}(\theta_\gamma) + 10^{-3}$ and unit-normalized local tokens satisfy $\|Z\|_2^2 \le 3$, this caps $\kappa \le 3{,}001$), bounding the inverse sensitivity of the linear systems solved in both the forward and backward passes.
+
+\subsection{The Push-Through Gram Inversion Trick (Primal--Dual Equivalence)}
+With solve conditioning bounded by Proposition~1, the next bottleneck is compute: directly evaluating $P_\gamma(S) = Z Z^\top (Z Z^\top + \gamma I_r)^{-1}$ requires solving an $r \times r$ ambient feature linear system ($8 \times 8$). Across each of the six local offset windows $\Delta \in \mathcal{W} = \{1, 2, 4, 8, 12, 16\}$ (matching Chong's schedule), we choose $k=3$ tokens per window---extending Chong's pairwise $k=2$ spans to 3-token phrases while keeping $k$ small enough for a closed-form $3\times 3$ adjugate inverse---so each local frame $Z$ has shape $[r=8, k=3]$.
+
+In data science, this uses the same algebraic duality as \textbf{Primal Ridge Regression} (solving an $r \times r$ feature covariance system) and \textbf{Dual Kernel Ridge Regression / Gaussian Processes} (solving a $k \times k$ sample Gram system when sample count $k \ll$ feature dimension $r$). Formally, by the \textbf{Push-Through Matrix Identity} (a classical corollary of the Woodbury identity; Woodbury, 1950):
+$$Z Z^\top (Z Z^\top + \gamma I_r)^{-1} = Z (Z^\top Z + \gamma I_k)^{-1} Z^\top$$
+we solve a compact $k \times k$ Gram system $G = Z^\top Z + \gamma I_k$ ($3 \times 3$) rather than an ambient $r \times r$ system ($8 \times 8$).
+
+\begin{verbatim}
+# --- Push-Through Gram Inversion FLOP Comparison ---
+# Z shape: [Batch, Length, r=8, k=3]
+
+# SLOW PRIMAL APPROACH:
+# 1. Compute ambient scatter S = Z @ Z.mT -> [B, L, 8, 8]
+# 2. Solve 8x8 linear system -> ~1,749 total FLOPs (~2,773 with inv)
+# P = torch.linalg.solve(S + gamma * I_8, S)
+
+# FAST DUAL PUSH-THROUGH APPROACH (Ours):
+# 1. Compute 3x3 sample Gram matrix = Z.mT @ Z -> [B, L, 3, 3]
+# 2. Solve 3x3 Gram + project Z @ M -> ~690 total FLOPs
+#    (~2.5x fewer vs. solve, ~4.0x vs. inv; LU scales as (8/3)^3 ~ 19x)
+I_k = torch.eye(3, device=Z.device, dtype=Z.dtype)
+Gram = torch.einsum('blri,blrj->blij', Z, Z) + gamma * I_k
+M = torch.linalg.solve(Gram, Z.transpose(-1, -2)) # Solves [3, 3] system!
+P_fast = torch.einsum('blrk,blkj->blrj', Z, M)    # Projects back to [8, 8]
+\end{verbatim}
+
+Solving the $3 \times 3$ dual Gram system $Z^\top Z + \gamma I_k$ reduces the local solve dimension from $8 \times 8$ to $3 \times 3$ (making closed-form $3\times 3$ adjugate evaluation trivial in \texttt{Spectral Fast}, while noting that the global branch (Section~3.4) still performs $8 \times 8$ solves per slot). Both primal $(Z Z^\top + \gamma I_r)$ and dual $(Z^\top Z + \gamma I_k)$ share the exact same conditioning upper bound $1 + \|Z\|_2^2 / \gamma$; the dual solve is slightly tighter whenever $\sigma_{\min}(Z) > 0$, and its primary win is solve dimension rather than qualitatively different stability.
+
+\subsection{Cayley Rotor Transport: Multi-Dimensional Rotations Inspired by RoPE}
+Even with Tikhonov conditioning (Section~3.1) and fast $3\times 3$ push-through solves (Section~3.2), an unrotated scatter matrix $Z Z^\top$ remains order-blind (Hazard~2). To enforce word-order sensitivity without self-attention, we rotate earlier tokens $z_{t-\Delta}$ using learned orthogonal rotation matrices $Q_\ell \in \mathrm{SO}(r)$, inspired by Rotary Position Embeddings (RoPE; Su et al., 2024): whereas RoPE applies fixed 2D sinusoidal position rotations whose inner products induce relative-position dependence, our model applies coupled $r$-dimensional relative lag rotations ($r=8$), learned end-to-end via standard backpropagation, directly to contextual token states before covariance accumulation.
+
+Rather than unconstrained weight matrices that drift away from orthogonality during gradient descent, we parameterize rotations using the classical \textbf{Cayley Transform} (Cayley, 1846) of a skew-symmetric matrix $A = -A^\top$---a construction widely used in robotics, 3D rigid-body kinematics, and orthogonal recurrent neural networks (Helfrich et al., 2018):
+$$R = (I_r - A)^{-1}(I_r + A)$$
+Because $A$ is real skew-symmetric ($A^\top = -A$), its eigenvalues are purely imaginary ($i\lambda, \lambda \in \mathbb{R}$). Consequently, $(I_r - A)$ has eigenvalues of magnitude $|1 - i\lambda| = \sqrt{1 + \lambda^2} \ge 1$ and is always invertible, guaranteeing orthogonality ($R R^\top = I_r$) in exact arithmetic without computing matrix exponentials.
+
+An $8 \times 8$ skew-symmetric matrix ($A \in \mathbb{R}^{8 \times 8}$) has $r(r-1)/2 = 28$ free parameters. In our production module (\texttt{spectral\_grassmann/layers.py}), for each lag step $\ell \in \{1, \dots, k-1\}$ (with $\ell=0$ fixed at $Q_0 = I_r$), we bound each generator via $A_\ell = 2\tanh(\frac{1}{2}(S_\ell - S_\ell^\top))$ with small random initialization $S_\ell \sim \mathcal{N}(0, 0.05^2)$, so $Q_\ell \approx I_r$ with small symmetry-breaking rotations at step 0. Section~4 also provides a minimal 28-parameter unbounded standalone reference \texttt{SkewSymmetricGenerator} (\texttt{spectral\_grassmann/rotors.py}, zero-initialized so $Q_\ell = I_r$ at step 0), whose Cayley image covers a dense open subset of $\mathrm{SO}(r)$ (excluding matrices with a $-1$ eigenvalue, $\det(I+R)=0$).
+
+\paragraph{Order Sensitivity via Lag-Dependent Rotation:} To break permutation symmetry inside each local window, different lag positions must receive different rotations. For each offset $\Delta \in \mathcal{W}$ and window slot $\ell \in \{0, \dots, k-1\}$, we apply a cumulative rotation shared across offsets within each layer:
+$$\tilde{z}_{t, \Delta, \ell} = Q_\ell z_{t - \ell \cdot \Delta}, \quad \text{where } Q_0 = I_r, \quad Q_\ell = Q_{\ell-1} R_\ell \in \mathrm{SO}(r)$$
+using $k-1 = 2$ distinct learned Cayley rotations $R_1, R_2$ per layer. For example, on \emph{``the dog bites the man''} standing at \emph{``man''} ($t=4$) with offset $\Delta=1$, the three columns of $Z_{4, 1}$ are:
+\begin{center}
+\small
+\begin{tabular}{|c|c|l|c|l|}
+\hline
+\textbf{Slot $\ell$} & \textbf{Pos ($t - \ell\Delta$)} & \textbf{Token} & \textbf{Generator} & \textbf{Vector entering frame $Z_{4,1}$} \\
+\hline
+$\ell=0$ & $4 - 0 = 4$ & ``man'' (current) & (fixed) & $Q_0 z_{\text{``man''}} = z_{\text{``man''}}$ (unrotated) \\
+$\ell=1$ & $4 - 1 = 3$ & ``the'' (1 back) & $A_1 \to R_1$ & $Q_1 z_{\text{``the''}} = R_1 z_{\text{``the''}}$ \\
+$\ell=2$ & $4 - 2 = 2$ & ``bites'' (2 back) & $A_2 \to R_2$ & $Q_2 z_{\text{``bites''}} = R_1 R_2 z_{\text{``bites''}}$ \\
+\hline
+\end{tabular}
+\end{center}
+For each offset $\Delta \in \mathcal{W}$, we stack these rotated vectors into the local frame $Z_{t,\Delta} = [\tilde{z}_{t, \Delta, 0}, \tilde{z}_{t, \Delta, 1}, \tilde{z}_{t, \Delta, 2}]$ ($\in \mathbb{R}^{r \times k}$) and average the resulting Tikhonov operators across all six offsets:
+$$\bar{P}_{\mathrm{loc}, t} = \frac{1}{|\mathcal{W}|}\sum_{\Delta \in \mathcal{W}} P_\gamma(Z_{t,\Delta} Z_{t,\Delta}^\top) \in \mathbb{R}^{r \times r}$$
+Because distinct window slots receive distinct learned orthogonal rotations ($Q_0 \neq Q_1 \neq Q_2$), permuting token arrival order generally alters both the scatter matrix $Z_{t,\Delta} Z_{t,\Delta}^\top$ and the filtered operator $P_\gamma(Z_{t,\Delta} Z_{t,\Delta}^\top)$---breaking the intrinsic permutation invariance of unrotated covariance accumulation (Hazard~2) while preserving individual token norms ($\|Q_\ell z\|_2 = \|z\|_2$) and total local scatter energy ($\operatorname{tr}(Z_{t,\Delta} Z_{t,\Delta}^\top) = \sum_{\ell=0}^{k-1}\|z_{t-\ell\Delta}\|_2^2 \le 3$).
+
+\paragraph{Isometric Half-Vectorization ($\operatorname{vech}_{\mathrm{iso}}$):} Because $\bar{P}_{\mathrm{loc}, t}$ is symmetric ($8\times 8$ with redundant lower-triangular entries), we flatten it into a compact feature vector $f_{\mathrm{loc}, t} = \operatorname{vech}_{\mathrm{iso}}(\bar{P}_{\mathrm{loc}, t}) \in \mathbb{R}^{36}$ by extracting its $r(r+1)/2 = 36$ upper-triangular entries ($i \le j$) and scaling off-diagonals ($i < j$) by $\sqrt{2}$. Because each off-diagonal entry appears twice in the full $8\times 8$ matrix, this $\sqrt{2}$ scaling preserves the exact matrix Frobenius inner product, $\langle \operatorname{vech}_{\mathrm{iso}}(A), \operatorname{vech}_{\mathrm{iso}}(B) \rangle = \operatorname{tr}(A^\top B)$ for symmetric $A, B \in \mathrm{Sym}_r(\mathbb{R})$, before projecting back to $\mathbb{R}^d$.
+
+\subsection{Global Multi-Slot Affine Scans and $\mathcal{O}(1)$ Decoding}
+Sections~3.1--3.3 complete the local branch, whose single-layer lookback stops at $(k-1)\cdot\max(\mathcal{W}) = 32$ tokens. To capture long-range context beyond that local horizon without a growing KV-cache (resolving Hazard~3 via PSD closure), we maintain $J=8$ parallel memory slots acting as \textbf{gated Exponential Moving Average (EMA) accumulators} (conceptually related to Gated Slot Attention; Zhang et al., 2024). Each slot is updated via an input-dependent recurrence:
+
+\begin{verbatim}
+# --- Multi-Slot Gated EMA Accumulation (Slot j at step t) ---
+# S[j]: [8, 8] running covariance state for slot j
+# alpha[t, j] = alpha_max * sigmoid(W_alpha h_t): decay in (0, 0.999)
+# pi[t, j]    = softmax(W_pi h_t): soft mixture-of-experts write routing for z_t
+S[j] = alpha[t, j] * S[j] + pi[t, j] * torch.outer(z_t, z_t)
+\end{verbatim}
+
+Each slot update defines an affine map $F_t(S) = a_t S + B_t$ with $a_t = \alpha_{t,j}$ and $B_t = \pi_{t,j} z_t z_t^\top$, whose coefficients depend only on $h_t$ (not $S_{t-1,j}$). Because affine-map pairs compose associatively via $(a_2, B_2) \circ (a_1, B_1) = (a_2 a_1,\, a_2 B_1 + B_2)$, the recurrence executes in $\mathcal{O}(\log L)$ parallel depth via prefix scans (Blelloch, 1990) during training and in constant $\mathcal{O}(1)$ memory step-by-step during autoregressive generation.
+
+\paragraph{Global Slot Readout and Residual Mixing:} Reading from the $J=8$ memory slots and fusing with the local branch happens in three steps:
+\begin{enumerate}
+    \item \textbf{Per-slot filtering:} Each slot matrix $S_{t,j}$ is trace-normalized at readout---bounding $\operatorname{tr}(\tilde{S}_{t,j}) \le r$ and $\|\tilde{S}_{t,j}\|_2 \le r$ without disrupting the affine scan recurrence---via $\tilde{S}_{t,j} = S_{t,j} / \max(\operatorname{tr}(S_{t,j})/r,\, 1.0)$, and passed through a per-slot $8\times 8$ Tikhonov filter $P_{\mathrm{slot}, t, j} = \tilde{S}_{t,j}(\tilde{S}_{t,j} + \gamma_j I_r)^{-1}$ (no Cayley rotation is applied to global slots because strict decay $\alpha_{t,j} \in (0, 0.999)$ already introduces temporal asymmetry across steps). Across our trained Table~1 ($\text{LR}=2\times 10^{-3}$) models, the learned ridges remained active in $\gamma_{\mathrm{loc}} \in [0.44, 1.19]$ and $\gamma_{\mathrm{glob}} \in [0.11, 1.04]$ (vs.\ $[0.54, 0.82]$ and $[0.19, 0.82]$ at $\text{LR}=10^{-3}$).
+    \item \textbf{Content-addressed readout:} A learned softmax router $\omega_t = \operatorname{softmax}(W_\omega h_t) \in \Delta^{J-1}$ chooses how much to read from each slot, pooling them into $P_{\mathrm{glob}, t} = \sum_{j=1}^J \omega_{t,j} P_{\mathrm{slot}, t, j}$ and flattening to $f_{\mathrm{glob}, t} = \operatorname{vech}_{\mathrm{iso}}(P_{\mathrm{glob}, t}) \in \mathbb{R}^{36}$.
+    \item \textbf{Gated fusion \& FFN:} We concatenate the local and global $36$-D vectors, project back to model width via $g_t = W_{\mathrm{proj}}[f_{\mathrm{loc}, t}; f_{\mathrm{glob}, t}] \in \mathbb{R}^d$, and blend with the incoming word vector $h_t$ using a learned sigmoid gate $\Gamma_t = \sigma(W_{\mathrm{gate}}[h_t; g_t])$: $h_{\mathrm{mix}, t} = \operatorname{LN}(\Gamma_t \odot h_t + (1 - \Gamma_t) \odot g_t)$, followed by a standard Post-LN feed-forward block.
+\end{enumerate}
+
+\paragraph{Complete Recurrent State Accounting:} During autoregressive generation, maintaining the global $J=8$ multi-slot scatter state across $L_{\mathrm{layers}}=6$ layers requires:
+$$\text{Global EMA State} = 6 \text{ layers} \times 8 \text{ slots} \times 8 \times 8 \text{ floats} \times 4 \text{ bytes} = 12{,}288 \text{ bytes} = 12.0\,\text{KiB}$$
+In parallel, the independent local context branch maintains a ring buffer of recent reduced token vectors across the maximum $k=3$ receptive-field offset, $(k-1)\cdot \max(\mathcal{W}) = 2 \times 16 = 32$ tokens:
+$$\text{Local Ring Buffer} = 6 \text{ layers} \times 32 \text{ tokens} \times 8 \text{ dims} \times 4 \text{ bytes} = 6{,}144 \text{ bytes} = 6.0\,\text{KiB}$$
+The \textbf{complete persistent recurrent state is therefore $18.0\,\text{KiB}$ ($18{,}432$ bytes) per sequence} at $r=8$, independent of sequence length $L$ (excluding weights and temporary activations; physical GPU VRAM is benchmarked in Table~6). Under our 6-layer, $d=256$, \texttt{FP32} baseline configuration, this is \textbf{$85\times$ smaller} than a standard Transformer KV-cache at $L=128$ ($1{,}536\,\text{KiB}$) and \textbf{$2{,}731\times$ smaller} at $L=4{,}096$ ($48.0\,\text{MiB}$, or $12.0\,\text{MiB}$ with $4:1$ Grouped-Query Attention), while adding global long-range memory over Chong's local-only $12.0\,\text{KiB}$ ring buffer.
+
+\section{PyTorch Reference Implementation}
+
+The core mechanisms require only concise, clean PyTorch code. Below is the fully documented implementation of the push-through spectral operator and the Cayley rotor generator:
+
+\begin{verbatim}
+import torch
+import torch.nn as nn
+
+def tikhonov_push_through(Z: torch.Tensor, gamma: torch.Tensor) -> torch.Tensor:
+    # Evaluates P_gamma(Z Z^T) = Z (Z^T Z + gamma I_k)^{-1} Z^T via Push-Through
+    # Z:     [Batch, Length, r=8, k=3] Local context frame
+    # gamma: Scalar regularization parameter (> 0)
+    # Output P_loc: [Batch, Length, r=8, r=8] Regularized spectral operator
+    k = Z.size(-1)
+    I_k = torch.eye(k, device=Z.device, dtype=Z.dtype)
+    
+    # Step 1: Compute small [k, k] Gram matrix: Z^T @ Z
+    Gram = torch.einsum('blri,blrj->blij', Z, Z) + gamma * I_k # [B, L, 3, 3]
+    
+    # Step 2: Invert k x k system: (Z^T Z + gamma I_k)^{-1} Z^T
+    M = torch.linalg.solve(Gram, Z.transpose(-1, -2))          # [B, L, 3, 8]
+    
+    # Step 3: Project back to ambient dimension: Z @ M
+    P_loc = torch.einsum('blrk,blkj->blrj', Z, M)              # [B, L, 8, 8]
+    
+    # Step 4: Enforce exact symmetry
+    return 0.5 * (P_loc + P_loc.transpose(-1, -2))
+
+
+class SkewSymmetricGenerator(nn.Module):
+    # Minimal standalone reference: generates orthogonal matrices R in SO(r)
+    # via the Cayley Transform: R = (I - A)^{-1} (I + A), where A = -A^T.
+    # (Production layers.py uses bounded A = 2*tanh(0.5*(S - S^T)).)
+    def __init__(self, r: int = 8):
+        super().__init__()
+        self.r = r
+        # Strictly r*(r-1)//2 free parameters (28 parameters for r=8)
+        self.skew_params = nn.Parameter(torch.zeros(r * (r - 1) // 2))
+        rows, cols = torch.triu_indices(r, r, offset=1)
+        self.register_buffer('rows', rows)
+        self.register_buffer('cols', cols)
+
+    def forward(self) -> torch.Tensor:
+        # Skew-symmetric matrix A = -A^T (matching dtype & device)
+        device, dtype = self.skew_params.device, self.skew_params.dtype
+        A = torch.zeros(self.r, self.r, device=device, dtype=dtype)
+        A[self.rows, self.cols] = self.skew_params
+        A[self.cols, self.rows] = -self.skew_params
+        
+        # Cayley Transform: Guarantees R @ R.T == I without matrix exponentials
+        I = torch.eye(self.r, device=device, dtype=dtype)
+        return torch.linalg.solve(I - A, I + A)                  # Shape: [8, 8]
+\end{verbatim}
+
+\section{Empirical Evaluation}
+
+\subsection{Experimental Setup, Precision Protocol, and Hyperparameter Tuning}
+Section~5 evaluates five concrete questions: Wikitext-2 perplexity and LR stability (5.2), component necessity via ablations (5.3), long-range associative recall beyond Chong's local window (5.4), mixed-precision collinearity conditioning (5.5), and physical GPU training and autoregressive decoding costs (5.6).
+
+All language-modeling runs execute on Wikitext-2 (Merity et al., 2017; chosen to match Chong's benchmark) in \texttt{FP32} with PyTorch's default \texttt{allow\_tf32=False} (\texttt{BF16} AMP only where explicitly noted). Every model shares the \texttt{bert-base-uncased} WordPiece tokenizer ($V=30{,}522$), $L=128$, $d=256$, $L_{\mathrm{layers}}=6$, $d_{\mathrm{ff}}=1{,}024$ (GELU), AdamW (Loshchilov \& Hutter, 2019; weight decay $0.01$), gradient clipping $1.0$, $B=32$, and $12$ epochs---measuring token-level cross-entropy (CE, in nats) over non-padding tokens (because WordPiece perplexity is not directly comparable to BPE or word-level benchmarks, all comparisons are strictly internal). Table~1, upper-LR, and Table~2 right-column runs use $5\%$ linear warmup with cosine decay to $2\%$, whereas Table~2's left-column $5\times 10^{-4}$ ablation uses \texttt{CosineAnnealingLR} with $0\%$ warmup ($\eta_{\min}=10^{-5}$). Three protocol details govern all experiments below:
+\begin{itemize}
+    \item \textbf{Tuning \& Upper-LR Sweep:} After an initial Seed-42 sweep over $\{3\times 10^{-4}, 5\times 10^{-4}, 10^{-3}\}$ (\texttt{wikitext\_tune.json}) and a dropout-wiring fix, active dropout was verified via pre-flight tests (\texttt{patch\_c2\_dropout\_lr.json}): \texttt{TransformerLM} and \texttt{ChongGrassmannLM} were swept over $\{10^{-3}, 2\times 10^{-3}\} \times \{0.1, 0.2\}$, and \texttt{SpectralGrassmannLM} was evaluated at $(10^{-3}, 0.2)$ and $(2\times 10^{-3}, 0.2)$, followed by a Seed-42 upper-LR check at $\{3\times 10^{-3}, 4\times 10^{-3}\}$ (\texttt{patch\_c3\_lr\_bracket.json}). We report 3-seed means at the shared $\text{LR}=2\times 10^{-3}$ setting (Table~1) and the Seed-42 LR-stability curve (Section~5.2), treating \textbf{held-out Test PPL} as primary.
+    \item \textbf{Baselines \& Parameters:} Because $7.81\text{M}$ parameters ($V \times d$) sit in the tied embedding table, Table~1 reports both total and non-embedding counts. \texttt{TransformerLM} is a Post-LN causal Transformer (matching Chong's LayerNorm placement) using PyTorch Scaled Dot-Product Attention (SDPA; math/\texttt{EFFICIENT\_ATTENTION} in \texttt{FP32} and on Windows/explicit-mask \texttt{BF16}, FlashAttention where supported; Dao et al., 2022). \texttt{ChongGrassmannLM} reimplements Chong~(2025) ($\mathcal{W}=\{1,2,4,8,12,16\}$, $r=32$, $\epsilon=10^{-6}$). \texttt{SimpleGLA} ($\text{LR}=10^{-3}, d=0.1$, $384.0\,\text{KiB}$ state) is a minimal unchunked scalar-gate PyTorch reference without \texttt{fla} chunked kernels, channel-wise decay, or \texttt{GroupNorm}/Swish output gating (Yang et al., 2024).
+    \item \textbf{Hardware:} Training runs (Tables~1--3) used an NVIDIA RTX~4090 ($24$\,GB) with eager \texttt{SpectralGrassmannLM}; non-spilling systems and \texttt{step()} decode benchmarks (Tables~5--6) used an NVIDIA RTX~4050 Laptop GPU ($6{,}140.5$\,MiB). \texttt{Spectral Fast} (Table~5) is the identical model with closed-form $3\times 3$ adjugate inversion and vectorized $\mathcal{W}$ gathers (matching eager logits to $3.05\times 10^{-5}$).
+\end{itemize}
+
+\subsection{Matched 3-Seed Evaluation \& Chong \texttt{BF16} Stability Check}
+
+Does the pivoted PSD operator train stably and outperform Chong on Chong's own Wikitext-2 benchmark? Table~1 reports 3-seed ($\{42, 1337, 2026\}$) validation and held-out test perplexity for all three core architectures at their tuned $\text{LR}=2\times 10^{-3}$ setting (\texttt{patch\_c2\_dropout\_lr.json}), alongside our $\text{LR}=10^{-3}$ \texttt{SimpleGLA} reference (\texttt{wikitext\_multiseed\_clean.json}).
+
+\begin{table}[ht]
+\centering
+\caption{\textbf{Matched Tuned 3-Seed Evaluation on Wikitext-2 ($N=3$ Seeds: 42, 1337, 2026; 12 Epochs, $B=32$, \texttt{FP32}, RTX~4090).} Mean $\pm$ sample std ($N-1$), total (non-embedding) params, and \texttt{FP32} decoding state (\texttt{patch\_c2\_dropout\_lr.json}, \texttt{wikitext\_multiseed\_clean.json}).}
+\label{tab:multiseed}
+\vspace{0.2cm}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{|l|c|c|c|c|c|}
+\hline
+\textbf{Architecture (LR, Drop)} & \textbf{Params (Non-Emb)} & \textbf{Val PPL ($\mu \pm s$)} $\downarrow$ & \textbf{Test PPL ($\mu \pm s$)} $\downarrow$ & \textbf{Decode State} & \textbf{Time/Seed} \\
+\hline
+ChongGrassmannLM ($2\times 10^{-3}, 0.1$)* & $12.61\text{M}$ ($4.79\text{M}$) & $314.25 \pm 1.90$ & $322.00 \pm 0.50$ & $12.0\,\text{KiB}$ ring & $8.6$\,min \\
+\textbf{SpectralGrassmannLM ($2\times 10^{-3}, 0.2$)} & $\mathbf{11.92\text{M}}$ ($\mathbf{4.11\text{M}}$) & $\mathbf{264.43 \pm 4.41}$ & $\mathbf{276.50 \pm 3.91}$ & $\mathbf{18.0\,\text{KiB}}$ ($\mathcal{O}(1)$) & $18.0$\,min \\
+\textbf{TransformerLM ($2\times 10^{-3}, 0.1$)} & $12.58\text{M}$ ($4.77\text{M}$) & $\mathbf{238.25 \pm 0.76}$ & $\mathbf{246.05 \pm 1.83}$ & $\mathcal{O}(L)$ ($1{,}536$\,KiB @ $128$) & $4.7$\,min \\
+\hline
+SimpleGLA ($10^{-3}, 0.1$, unchunked ref.)$^\dagger$ & $12.59\text{M}$ ($4.77\text{M}$) & $323.01 \pm 5.66$ & $337.69 \pm 4.61$ & $384.0\,\text{KiB}$ ($\mathcal{O}(1)$) & $49.0$\,min \\
+\hline
+\multicolumn{6}{l}{\footnotesize *Independent reimplementation; a separate \texttt{BF16} check at $\text{LR}=10^{-3}, s=42$ trained stably without divergence ($464.21$ Val / $473.68$ Test, effective $d=0$).} \\
+\multicolumn{6}{l}{\footnotesize Per-seed Val/Test PPL at $\text{LR}=2\times 10^{-3}$: Chong ($316.13/322.53$, $314.30/321.93$, $312.33/321.53$); Spectral ($261.29/273.50$, $262.52/275.08$, $269.47/280.92$);} \\
+\multicolumn{6}{l}{\footnotesize Transformer ($237.53/243.97$, $239.05/246.75$, $238.18/247.43$). $^\dagger$Minimal scalar-gate PyTorch GLA at $\text{LR}=10^{-3}$; not tuned at $2\times 10^{-3}$.}
+\end{tabular}%
+}
+\end{table}
+
+Table~1 summarizes the 3-seed Wikitext-2 ranking at $\text{LR}=2\times 10^{-3}$: (1) \texttt{SpectralGrassmannLM} outperforms our \texttt{ChongGrassmannLM} reimplementation by $49.82$ Val / $45.50$ Test PPL with $683\text{k}$ fewer non-embedding parameters ($4.11\text{M}$ vs.\ $4.79\text{M}$) and zero seed overlap (note training used eager \texttt{Spectral} at $L=128$, where per-token solve dispatch makes \texttt{Spectral} $2.1\times$ slower than \texttt{Chong}, whereas \texttt{Spectral Fast} is faster at $L \ge 512$ in Table~5); (2) at $\text{LR}=2\times 10^{-3}$, a regularized Post-LN quadratic \texttt{TransformerLM} leads raw Wikitext-2 perplexity ($246.05$ vs.\ $276.50$ Test PPL) and trains $3.8\times$ faster in eager PyTorch ($4.7$ vs.\ $18.0$\,min/seed); and (3) \texttt{SpectralGrassmannLM} uses a $21.3\times$ smaller recurrent state than \texttt{SimpleGLA} ($18.0$ vs.\ $384.0\,\text{KiB}$; no quality ranking is implied against \texttt{SimpleGLA} since it was evaluated only at $\text{LR}=10^{-3}$).
+
+\paragraph{Upper-LR Bracket \& Optimization Stability (Seed 42):} Extending the Seed-42 sweep to $\text{LR} \in \{3\times 10^{-3}, 4\times 10^{-3}\}$ (\texttt{patch\_c3\_lr\_bracket.json}) separates Post-LN attention from both attention-free models:
+\begin{itemize}
+    \item \textbf{\texttt{TransformerLM} ($d=0.1$, Post-LN):} $316.61 / 324.30$ ($10^{-3}$) $\to$ $\mathbf{237.53 / 243.97}$ ($2\times 10^{-3}$, bracketed optimum) $\to$ $756.40 / 798.89$ ($3\times 10^{-3}$) $\to$ $1{,}384.58 / 1{,}471.21$ ($4\times 10^{-3}$, collapse).
+    \item \textbf{\texttt{ChongGrassmannLM} ($d=0.1$):} $385.56 / 396.83$ ($10^{-3}$) $\to$ $316.13 / 322.53$ ($2\times 10^{-3}$) $\to$ $294.28 / 300.44$ ($3\times 10^{-3}$) $\to$ $289.35 / 295.87$ ($4\times 10^{-3}$, flattening).
+    \item \textbf{\texttt{SpectralGrassmannLM} ($d=0.2$):} $344.16 / 358.66$ ($10^{-3}$) $\to$ $261.29 / 273.50$ ($2\times 10^{-3}$) $\to$ $240.30 / 246.98$ ($3\times 10^{-3}$) $\to$ $\mathbf{226.72 / 235.12}$ ($4\times 10^{-3}$).
+\end{itemize}
+Two takeaways follow from this Seed-42 sweep. First, because \emph{both} attention-free models (\texttt{Chong} and \texttt{Spectral}) remain stable at $4\times 10^{-3}$ while Post-LN \texttt{TransformerLM} collapses, this high-LR tolerance reflects attention-free layers versus Post-LN attention (a Pre-LN Transformer may remain stable higher), rather than uniquely Tikhonov or Cayley stabilization. Second, at $4\times 10^{-3}$ on Seed~42, \texttt{SpectralGrassmannLM} reaches $226.72$ Val / $235.12$ Test PPL---improving by $60.75$ Test PPL over \texttt{Chong} ($295.87$) and edging out Post-LN \texttt{TransformerLM}'s bracketed optimum ($243.97$) by $8.85$ Test PPL (multi-seed confirmation and higher-LR bracketing remain open).
+
+\paragraph{Chong \texttt{BF16} Stability Check:} Separately, running \texttt{ChongGrassmannLM} in \texttt{BF16} at $\text{LR}=10^{-3}, s=42$ (effective $d=0.0$; logged with pre-fix config \texttt{dropout: 0.1}) trained without divergence ($464.21$ Val / $473.68$ Test), confirming that Hazard~1 is a single-operator conditioning issue rather than an end-to-end training crash.
+
+\subsection{Component Ablations (3-Seed Fixed-LR \& Tuned Operating-Point Check)}
+
+Which architectural components---Cayley rotors, Tikhonov $P_\gamma$, or multi-slot memory---actually drive perplexity versus serving as numerical or long-context safeguards? Table~2 evaluates four targeted component ablations (\texttt{M1}, \texttt{M2}, \texttt{M3}, \texttt{M5}; omitting redundant low-performing combinations such as \texttt{M4}) under two regimes: (a) a 3-seed sweep at $\text{LR}=5\times 10^{-4}, d=0.1, \texttt{use\_final\_ln=True}$ (\texttt{ablation\_3seed\_clean.json}), and (b) a seed-42 operating-point check at $\text{LR}=10^{-3}, d=0.2, \texttt{use\_final\_ln=False}$ matching \texttt{Spectral}'s $10^{-3}$ protocol (\texttt{patch\_c1\_ablation\_tuned.json}).
+
+\begin{table}[ht]
+\centering
+\caption{\textbf{Component Ablations on Wikitext-2 ($12$ Epochs, $B=32$).} Left: $N=3$ seeds at $\text{LR}=5\times 10^{-4}, d=0.1$ (\texttt{ablation\_3seed\_clean.json}). Right: Seed~42 operating-point check at $\text{LR}=10^{-3}, d=0.2$ (\texttt{patch\_c1\_ablation\_tuned.json}).}
+\label{tab:ablation}
+\vspace{0.2cm}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{|llccc|cc|cc|}
+\hline
+\textbf{ID} & \textbf{Configuration} & \textbf{Rotors ($Q_\ell$)} & \textbf{Slots ($J$)} & \textbf{Op.} & \multicolumn{2}{c|}{\textbf{3-Seed ($\text{LR}=5\times 10^{-4}$)}} & \multicolumn{2}{c|}{\textbf{Seed~42 ($\text{LR}=10^{-3}, d=0.2$)}} \\
+ & & & & & \textbf{Val PPL ($\mu \pm s$)} $\downarrow$ & \textbf{Test PPL ($\mu \pm s$)} $\downarrow$ & \textbf{Val PPL} $\downarrow$ & \textbf{Test PPL} $\downarrow$ \\
+\hline
+\textbf{M0} & \textbf{Full Model} & \textbf{Yes} ($\mathrm{SO}(r)$) & \textbf{8} & $\mathbf{P_\gamma}$ & $\mathbf{441.61 \pm 6.09}$ & $\mathbf{469.60 \pm 9.09}$ & $344.16^*$ & $358.66^*$ \\
+M1 & No Rotors & No ($I_r$) & 8 & $P_\gamma$ & $452.56 \pm 2.86$ & $478.42 \pm 6.97$ & $349.41$ & $365.98$ \\
+M3 & No Spectral Map & Yes ($\mathrm{SO}(r)$) & 8 & Raw Cov & $454.12 \pm 1.64$ & $482.63 \pm 4.08$ & $339.95$ & $360.69$ \\
+M2 & Single Slot & Yes ($\mathrm{SO}(r)$) & 1 & $P_\gamma$ & $455.17 \pm 4.73$ & $483.19 \pm 7.01$ & $\mathbf{335.41}$ & $\mathbf{348.59}$ \\
+M5 & No Rotors, No Spectral & No ($I_r$) & 8 & Raw Cov & $455.49 \pm 2.59$ & $482.39 \pm 2.54$ & $340.41$ & $357.09$ \\
+\hline
+\multicolumn{9}{l}{\footnotesize $^*$Seed~42 from \texttt{wikitext\_multiseed\_clean.json} (3-seed mean at $\text{LR}=10^{-3}, d=0.2$: $339.61 \pm 6.43$ Val / $355.27 \pm 5.22$ Test).} \\
+\multicolumn{9}{l}{\footnotesize Per-seed Test PPL ($\text{LR}=5\times 10^{-4}$): M0 ($459.12, 474.51, 475.18$), M1 ($478.36, 471.48, 485.41$), M3 ($478.29, 483.19, 486.40$), M2 ($476.66, 482.31, 490.60$), M5 ($485.15, 480.16, 481.85$).}
+\end{tabular}%
+}
+\end{table}
+
+Comparing both columns of Table~2 shows that component contributions depend strongly on operating regime:
+\begin{itemize}
+    \item \textbf{At $\text{LR}=5\times 10^{-4}$ ($N=3$, \texttt{use\_final\_ln=True}):} \texttt{M0\_Full} outperforms every ablated seed on validation PPL ($435.34, 441.97, 447.51$ vs.\ $449.40\text{--}460.62$, zero Val inversions; Test means overlap within $1\sigma$ with Seed~42 at $459.12$ acting as a low outlier), with sub-additive effects across \texttt{M1}/\texttt{M3}/\texttt{M5} ($+10.95$ to $+13.88$ Val PPL).
+    \item \textbf{At $\text{LR}=10^{-3}, d=0.2$ ($s=42$, $L=128$, \texttt{use\_final\_ln=False}):} Removing Cayley rotors (\texttt{M1}: $349.41$ Val / $365.98$ Test) yields the highest perplexity, whereas neither Tikhonov $P_\gamma$ (\texttt{M3}: $339.95$ / $360.69$) nor multi-slot memory (\texttt{M2}: $335.41$ / $348.59$) improves raw \texttt{FP32} Wikitext-2 PPL at $L=128$. Thus, on short $L=128$ Wikitext-2 windows, $P_\gamma$ acts primarily as a collinearity safeguard (Table~4) while $J=8$ slots target longer-context capacity rather than short-window perplexity.
+    \item \textbf{Order-Sensitivity Verification:} Two probes confirm that Cayley rotors break local permutation symmetry as intended. First, on an isolated bigram-order unit test ($[u, v, \text{query}]$ vs.\ $[v, u, \text{query}]$, $n=400$), disabling rotors ($Q_\ell = I_r$) scores $49.50\%$ (random chance), whereas enabling $\mathrm{SO}(r)$ rotors reaches $100.00\%$. Second, scrambling token order on Wikitext-2 (Seed~42, $\text{LR}=5\times 10^{-4}$) degrades \texttt{M0\_Full} by $+2.60$\,nats ($6.08 \to 8.68$\,CE) versus $+2.45$\,nats ($6.12 \to 8.57$\,CE) for \texttt{M1\_NoRotors} ($+0.15$\,nats; single seed, noting scrambling also disrupts EMA decay order).
+\end{itemize}
+
+\subsection{3-Seed Associative Recall (MQAR) Diagnostic}
+
+To test whether our global EMA slots retrieve information beyond Chong's local horizon ($\mathcal{W} \le 16$), Table~3 evaluates 3-seed synthetic MQAR: each sequence stores $3$ key--value pairs drawn from $16$ keys and $16$ values ($6.25\%$ random chance; full protocol in table footnote). Both \texttt{Spectral} variants use rank $r=16$ ($\approx 20.0\,\text{KiB}$ recurrent state) with Chrono-Init gate bias $b_\alpha = +3.0$ ($\alpha_0 \approx 0.952$; Tallec \& Ollivier, 2018), comparing \texttt{Full} against \texttt{GlobalOnly} ($k=1$, zero local lookback). Our minimal scalar-gate \texttt{SimpleGLA} omits reference GLA's \texttt{GroupNorm}, channel-wise gating, and Swish output gate---scoring $9.17\%$ ($L=64$) and $10.42\%$ ($L=256$) under default $\alpha_0 \approx 0.495$, and remaining near chance ($10.00\%$ vs.\ $8.75\%$) in a $10$-epoch Chrono-Init smoke check---so we make no recall claim against reference GLA.
+
+\begin{table}[ht]
+\centering
+\caption{\textbf{3-Seed Synthetic MQAR Diagnostic ($50$ Epochs, $N=3$, $r=16$, \texttt{mqar\_clean.json}).} High run-to-run variance ($\sigma \approx 23\text{--}35$ percentage points, pp) limits statistical separation between \texttt{Full} and \texttt{GlobalOnly} at $N=3$.}
+\label{tab:mqar}
+\vspace{0.2cm}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{|l|cc|cc|}
+\hline
+\textbf{Architecture ($2$ Layers, $d=128$)} & \multicolumn{2}{c|}{\textbf{$L=64$ (Lag $\ge 32$)}} & \multicolumn{2}{c|}{\textbf{$L=256$ (Lag $\ge 128$)}} \\
+ & \textbf{Acc ($\mu \pm s$)} $\uparrow$ & \textbf{CE (nats)} $\downarrow$ & \textbf{Acc ($\mu \pm s$)} $\uparrow$ & \textbf{CE (nats)} $\downarrow$ \\
+\hline
+\textbf{TransformerLM ($\mathcal{O}(L^2)$ Attn)} & $\mathbf{99.83 \pm 0.29\%}$ & $0.0085$ & $\mathbf{75.75 \pm 28.63\%}$ & $1.2636$ \\
+\textbf{Spectral\_r16\_Chrono} ($k=3, \mathcal{W}\le 16$) & $52.25 \pm 23.38\%$ & $0.9642$ & $62.92 \pm 28.98\%$ & $2.0007$ \\
+\textbf{Spectral\_GlobalOnly\_r16\_Chrono} ($k=1$) & $53.92 \pm 26.71\%$ & $1.0062$ & $59.17 \pm 35.38\%$ & $\mathbf{0.8796}$ \\
+\hline
+\multicolumn{5}{l}{\footnotesize Protocol (\texttt{mqar\_clean.json}): $V=33$, $n_{\mathrm{train}}=6{,}000$, $n_{\mathrm{val}}=400$, $50$ epochs, $\text{LR}=10^{-3}$, $d_{\mathrm{ff}}=256$, seeds $\{42, 1337, 2026\}$.} \\
+\end{tabular}%
+}
+\end{table}
+
+Two findings stand out from Table~3. First, at $L=64$, \texttt{TransformerLM} solves MQAR ($99.83\%$) while both \texttt{Spectral} variants retrieve well above the $6.25\%$ chance floor ($52.25\%$ and $53.92\%$), providing evidence that the global EMA slots carry associative memory beyond local windows (including in \texttt{GlobalOnly} with $k=1$ and zero local lookback). Second, seed-to-seed variance is large ($\sigma = 23\text{--}35$\,pp): at $L=256$, even \texttt{TransformerLM} failed to converge on one seed, and \texttt{Full} had higher mean CE ($2.0007$) than \texttt{GlobalOnly} ($0.8796$) due to overconfident errors on non-converged seeds. Table~3 is therefore best read as an initialization-sensitivity diagnostic rather than a separated comparison between \texttt{Full} and \texttt{GlobalOnly}, motivating improved multi-timescale gate initialization (Tallec \& Ollivier, 2018) or sparse attention anchors in future work.
+
+\subsection{Mixed-Precision Collinearity Stress Test}
+
+Does Tikhonov filtering avoid Pl\"ucker's $\mathcal{O}(1/\theta)$ collinearity gradient amplification under a controlled probe protocol across \texttt{FP32}, \texttt{BF16}, and \texttt{FP16}? Table~4 isolates the collinearity behavior of Section~2.1 and Proposition~1 across \texttt{FP32}, \texttt{BF16}, and \texttt{FP16} (\texttt{collinearity\_precision\_stress.json}) using unit vectors ($\|u\|_2 = \|v\|_2 = 1$) and fixed unit-norm linear probe directions $L_{\text{wedge}} = \langle p_{\text{norm}}, \hat{c}_{\text{wedge}} \rangle$ and $L_{\text{spec}} = \langle P_\gamma, \hat{C}_{\text{op}} \rangle$ with consistent clamp $\epsilon = 10^{-5}$. Because Chong outputs a 28-D Pl\"ucker vector ($\mathbb{R}^{28}$) while Spectral outputs an $8\times 8$ matrix ($\mathbb{R}^{8\times 8}$), and Spectral executes its $3\times 3$ solve in \texttt{FP32} while Chong executes end-to-end in the column dtype, Table~4 compares \emph{scaling stability as $\theta \to 10^{-6}$\,rad} rather than absolute gradient magnitudes.
+
+\begin{table}[ht]
+\centering
+\caption{\textbf{Mixed-Precision Collinearity Stress Test ($r=8$, $\|u\|_2=\|v\|_2=1$, $\epsilon_{\mathrm{clamp}}=10^{-5}$).} Top: $\gamma=0.5$. Bottom: $\gamma=0.02$. $\kappa_{\mathrm{sub}}(G)$ and $\kappa_{\mathrm{sub}}(G+\gamma I)$ are analytic/\texttt{FP64} values on $\mathrm{span}(u,v)$.}
+\label{tab:collinearity}
+\vspace{0.2cm}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{|c|c|ccc|ccc|cc|}
+\hline
+\textbf{Angle $\theta$} & $\mathbf{\cos\theta}$ & \multicolumn{3}{c|}{\textbf{Chong Wedge $\|\nabla_u L_{\text{wedge}}\|_2$}} & \multicolumn{3}{c|}{\textbf{Spectral $P_\gamma$ $\|\nabla_u L_{\text{spec}}\|_2^\ddagger$}} & \textbf{Raw Subspace} & \textbf{Tikhonov Solve} \\
+\textbf{(rad)} & & \textbf{FP32} & \textbf{BF16} & \textbf{FP16} & \textbf{FP32} & \textbf{BF16 (FP32)} & \textbf{FP16 (FP32)} & $\mathbf{\kappa_{\mathrm{sub}}(G)}$ & $\mathbf{\kappa_{\mathrm{sub}}(G+\gamma I)}$ \\
+\hline
+\multicolumn{10}{|c|}{\textit{Reference Regularization ($\gamma = 0.5$, $\kappa_{\mathrm{sub}} \le 1 + 2/0.5 = 5.0$)}} \\
+\hline
+$10^{-1}$ & $0.995004$ & $5.58$ & $5.62$ & $5.57$ & $\mathbf{0.2251}$ & $\mathbf{0.2249}$ & $\mathbf{0.2253}$ & $3.99 \times 10^2$ & $\mathbf{4.9406}$ \\
+$10^{-2}$ & $0.999950$ & $55.19$ & $54.06$ & $55.40$ & $\mathbf{0.2076}$ & $\mathbf{0.2072}$ & $\mathbf{0.2077}$ & $4.00 \times 10^4$ & $\mathbf{4.9994}$ \\
+$10^{-3}$ & $0.9999995$ & $551.15$ & $216.97$ & $568.27$ & $\mathbf{0.2060}$ & $\mathbf{0.2055}$ & $\mathbf{0.2062}$ & $4.00 \times 10^6$ & $\mathbf{5.0000}$ \\
+$10^{-4}$ & $\approx 1.0$ & $5{,}510.85$ & $56{,}247.68^*$ & $56{,}124.95^*$ & $\mathbf{0.2059}$ & $\mathbf{0.2056}$ & $\mathbf{0.2060}$ & $4.00 \times 10^8$ & $\mathbf{5.0000}$ \\
+$10^{-5}$ & $\approx 1.0$ & $55{,}108.03$ & $56{,}247.68^*$ & $56{,}124.95^*$ & $\mathbf{0.2059}$ & $\mathbf{0.2056}$ & $\mathbf{0.2060}$ & $4.00 \times 10^{10}$ & $\mathbf{5.0000}$ \\
+$10^{-6}$ & $\approx 1.0$ & $56{,}172.90^\dagger$ & $56{,}247.68^*$ & $56{,}124.95^*$ & $\mathbf{0.2059}$ & $\mathbf{0.2056}$ & $\mathbf{0.2060}$ & $4.00 \times 10^{12}$ & $\mathbf{5.0000}$ \\
+\hline
+\multicolumn{10}{|c|}{\textit{Low-$\gamma$ Regularization ($\gamma = 0.02$, $\kappa_{\mathrm{sub}} \le 1 + 2/0.02 = 101.0$)}} \\
+\hline
+$10^{-1}$ & $0.995004$ & $5.58$ & $5.62$ & $5.57$ & $\mathbf{0.8820}$ & $\mathbf{0.8672}$ & $\mathbf{0.8854}$ & $3.99 \times 10^2$ & $\mathbf{80.6136}$ \\
+$10^{-2}$ & $0.999950$ & $55.19$ & $54.06$ & $55.40$ & $\mathbf{0.3441}$ & $\mathbf{0.3409}$ & $\mathbf{0.3456}$ & $4.00 \times 10^4$ & $\mathbf{100.7456}$ \\
+$10^{-3}$ & $0.9999995$ & $551.15$ & $216.97$ & $568.27$ & $\mathbf{0.2822}$ & $\mathbf{0.2623}$ & $\mathbf{0.2845}$ & $4.00 \times 10^6$ & $\mathbf{100.9975}$ \\
+$10^{-4}$ & $\approx 1.0$ & $5{,}510.85$ & $56{,}247.68^*$ & $56{,}124.95^*$ & $\mathbf{0.2761}$ & $\mathbf{0.2759}$ & $\mathbf{0.2755}$ & $4.00 \times 10^8$ & $\mathbf{101.0000}$ \\
+$10^{-5}$ & $\approx 1.0$ & $55{,}108.03$ & $56{,}247.68^*$ & $56{,}124.95^*$ & $\mathbf{0.2755}$ & $\mathbf{0.2759}$ & $\mathbf{0.2755}$ & $4.00 \times 10^{10}$ & $\mathbf{101.0000}$ \\
+$10^{-6}$ & $\approx 1.0$ & $56{,}172.90^\dagger$ & $56{,}247.68^*$ & $56{,}124.95^*$ & $\mathbf{0.2754}$ & $\mathbf{0.2759}$ & $\mathbf{0.2755}$ & $4.00 \times 10^{12}$ & $\mathbf{101.0000}$ \\
+\hline
+\multicolumn{10}{l}{\footnotesize $^*$\texttt{BF16} and \texttt{FP16} quantize $v = u$ identically starting at $\theta \le 10^{-4}$, pinning area below $\epsilon = 10^{-5}$.} \\
+\multicolumn{10}{l}{\footnotesize $^\dagger$\texttt{FP32} area falls below $\epsilon = 10^{-5}$ at $\theta = 10^{-6}$, saturating at $\mathcal{O}(1/\epsilon)$.} \\
+\multicolumn{10}{l}{\footnotesize $^\ddagger$Inputs are quantized to \texttt{BF16}/\texttt{FP16}; the $3\times 3$ \texttt{torch.linalg.solve} executes in \texttt{FP32} to preserve $\gamma$ resolution.} \\
+\end{tabular}%
+}
+\end{table}
+
+In Table~4, as the angle between $u$ and $v$ shrinks toward $\theta \to 10^{-6}$\,rad, the analytic/\texttt{FP64} 2D subspace Gram condition number grows to $\kappa_{\mathrm{sub}}(G) = 4.00 \times 10^{12}$, and Chong's wedge gradient grows as $\mathcal{O}(1/\theta)$ until either \texttt{BF16}/\texttt{FP16} quantizes $v = u$ identically (starting at $\theta \le 10^{-4}$) or the \texttt{FP32} wedge area falls below $\epsilon = 10^{-5}$ at $\theta = 10^{-6}$ ($\approx 5.6\times 10^4$). In contrast, Spectral's gradient norm stays flat ($0.2059$ at reference $\gamma=0.5$, Table~4 top; $0.2754\text{--}0.2759$ at low $\gamma=0.02$, bottom) because the output eigenvalues $\mu_i \in [0, 1)$ remain bounded and the inverted Gram solve satisfies $\kappa_{\mathrm{sub}}(G+\gamma I) \le 1 + 2/\gamma$ ($5.0$ top; $101.0$ bottom). This holds even though the output operator $P_\gamma(S)$ itself retains $\kappa_{\mathrm{sub}}(P_\gamma(S)) \approx 7.99 \times 10^{11}$ on $\mathrm{span}(u,v)$ at $\theta=10^{-6}, \gamma=0.5$.
+
+\subsection{Physical Hardware, Non-Spilling Telemetry \& Measured \texttt{step()} Decode}
+
+To test whether our mathematical choices translate into real GPU efficiency, we benchmark the \emph{exact same Table~1 architectures} on an NVIDIA GeForce RTX~4050 ($6{,}140.5$\,MiB physical VRAM, staying strictly inside physical VRAM to eliminate Windows Display Driver Model (WDDM) host-RAM paging; all CUDA memory figures are binary $\text{MiB} = \text{bytes}/1024^2$, labeled \texttt{MB} in tables for brevity). Two questions drive Tables~5 and~6:
+\begin{enumerate}
+    \item \textbf{Training \& prefill overhead (Table~5):} Does our $3\times 3$ push-through + $36$-D \texttt{vech\_iso} design beat Chong's $496$-D Pl\"ucker layer in GPU speed and VRAM, and how far behind fused SDPA \texttt{TransformerLM} does pure PyTorch still sit? Here \texttt{Spectral Fast} is the identical \texttt{SpectralGrassmannLM} model using closed-form $3\times 3$ adjugate inversion and vectorized $\mathcal{W}$ gathers.
+    \item \textbf{True $\mathcal{O}(1)$ decode memory vs.\ latency (Table~6):} Does our $18.0\,\text{KiB}$ recurrent state actually hold flat steady-state GPU VRAM across $L=128 \to 4{,}096$ during token-by-token \texttt{model.step()} generation while a KV-cached Transformer grows and slows down---and what is the honest eager-PyTorch latency cost? Because the Wikitext-2 models were trained at $L=128$, Table~6 is strictly a systems memory and throughput benchmark, not a long-context quality claim.
+\end{enumerate}
+
+\begin{table}[ht]
+\centering
+\caption{\textbf{Non-Spilling, Precision-Matched GPU Telemetry (RTX~4050, $6$ Layers, $d=256$, $B=4$).} Training / Prefill throughput (tok/s) and Peak Allocated / Reserved VRAM (MB).}
+\label{tab:telemetry}
+\vspace{0.2cm}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{|l|ccc|ccc|}
+\hline
+\textbf{Model / Precision} & \multicolumn{3}{c|}{\textbf{Train / Prefill Fwd Throughput (tok/s)}} & \multicolumn{3}{c|}{\textbf{Peak Alloc / Reserved VRAM (MB)}} \\
+ & \textbf{$L=128$} & \textbf{$L=512$} & \textbf{$L=1{,}024$} & \textbf{$L=128$} & \textbf{$L=512$} & \textbf{$L=1{,}024$} \\
+\hline
+ChongGrassmannLM (\texttt{FP32}) & $7{,}880$ / $51{,}541$ & $11{,}486$ / $100{,}207$ & $11{,}880$ / $95{,}531$ & $575.7$ / $626$ & $1{,}825.3$ / $2{,}128$ & $3{,}473.0$ / $3{,}678$ \\
+ChongGrassmannLM (\texttt{BF16}) & $8{,}418$ / $55{,}325$ & $13{,}582$ / $154{,}122$ & $13{,}448$ / $144{,}633$ & $546.0$ / $668$ & $1{,}638.8$ / $2{,}044$ & $3{,}075.4$ / $3{,}530$ \\
+SimpleGLA (\texttt{FP32}, unchunked)* & $2{,}271$ / $8{,}864$ & OOM ($>6$\,GB) & OOM ($>6$\,GB) & $1{,}941.7$ / $2{,}178$ & --- & --- \\
+SimpleGLA (\texttt{BF16}, unchunked)* & $2{,}245$ / $8{,}654$ & OOM ($>6$\,GB) & OOM ($>6$\,GB) & $1{,}814.8$ / $1{,}958$ & --- & --- \\
+Spectral Fast (\texttt{FP32}) & $6{,}825$ / $29{,}318$ & $15{,}474$ / $76{,}876$ & $18{,}530$ / $92{,}009$ & $461.8$ / $722$ & $1{,}399.9$ / $1{,}448$ & $2{,}631.4$ / $2{,}690$ \\
+Spectral Fast (\texttt{BF16}) & $6{,}705$ / $25{,}502$ & $19{,}016$ / $86{,}043$ & $25{,}239$ / $123{,}086$ & $439.1$ / $554$ & $1{,}239.1$ / $1{,}398$ & $2{,}305.4$ / $2{,}598$ \\
+TransformerLM (\texttt{FP32}, SDPA) & $\mathbf{25{,}886}$ / $\mathbf{124{,}930}$ & $\mathbf{33{,}877}$ / $\mathbf{132{,}640}$ & $\mathbf{31{,}028}$ / $\mathbf{117{,}614}$ & $\mathbf{395.0}$ / $484$ & $\mathbf{1{,}091.1}$ / $1{,}200$ & $\mathbf{2{,}030.9}$ / $2{,}390$ \\
+TransformerLM (\texttt{BF16}, SDPA) & $\mathbf{29{,}563}$ / $\mathbf{110{,}844}$ & $\mathbf{62{,}666}$ / $\mathbf{338{,}644}$ & $\mathbf{69{,}815}$ / $\mathbf{348{,}235}$ & $\mathbf{365.3}$ / $718$ & $\mathbf{907.5}$ / $1{,}438$ & $\mathbf{1{,}622.3}$ / $2{,}092$ \\
+\hline
+\multicolumn{7}{l}{\footnotesize *Unchunked pure-PyTorch scan exceeds $6$\,GB VRAM at $L \ge 512$ ($>9$\,GB scan state); reference \texttt{fla} chunked GLA avoids this.} \\
+\multicolumn{7}{l}{\footnotesize Harness: $B=4$, $n_{\mathrm{warmup}}=5, n_{\mathrm{iters}}=20$ with \texttt{torch.cuda.synchronize()} (\texttt{systems\_decode\_clean.json}).} \\
+\end{tabular}%
+}
+\end{table}
+
+\begin{table}[ht]
+\centering
+\caption{\textbf{Verified Autoregressive \texttt{model.step()} Decode Across Context Lengths (Transformer Prefill vs.\ Recurrent Steady-State, \texttt{FP32}, $B=1$, $5$ Repeats, RTX~4050).} Steady-state decode peak VRAM (post-prefill/warmup reset): \texttt{Transformer\_KV\_step} grows $3.45\times$ ($66.5 \to 229.2\,\text{MB}$, reaching $4.24\times$ \texttt{Spectral}'s flat $54.1\,\text{MB}$) and slows monotonically $2.30\times$.}
+\label{tab:step_decode}
+\vspace{0.2cm}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{|l|ccccc|}
+\hline
+\textbf{Model (\texttt{step()} Decode, \texttt{FP32}, $B=1$)} & \textbf{$L=128$} & \textbf{$L=512$} & \textbf{$L=1{,}024$} & \textbf{$L=2{,}048$} & \textbf{$L=4{,}096$} \\
+ & \textbf{tok/s (ms) / MB} & \textbf{tok/s (ms) / MB} & \textbf{tok/s (ms) / MB} & \textbf{tok/s (ms) / MB} & \textbf{tok/s (ms) / MB} \\
+\hline
+\textbf{SpectralGrassmannLM (eager \texttt{step})} & $41.7$ ($24.0$) / $\mathbf{54.1}$ & $41.7$ ($24.0$) / $\mathbf{54.1}$ & $41.3$ ($24.2$) / $\mathbf{54.1}$ & $41.2$ ($24.3$) / $\mathbf{54.1}$ & $41.4$ ($24.1$) / $\mathbf{54.1}$ \\
+SimpleGLA (\texttt{step}) & $380.1$ ($2.77$) / $61.2$ & $410.2$ ($2.44$) / $61.2$ & $420.3$ ($2.39$) / $61.2$ & $413.2$ ($2.42$) / $61.2$ & $388.7$ ($2.71$) / $61.2$ \\
+TransformerLM (KV-cache \texttt{step}) & $496.0$ ($2.03$) / $66.5$ & $441.5$ ($2.57$) / $82.6$ & $402.5$ ($2.52$) / $109.3$ & $337.2$ ($3.02$) / $145.2$ & $215.3$ ($4.64$) / $229.2$ \\
+\hline
+\multicolumn{6}{l}{\footnotesize Harness (\texttt{step\_decode\_verified.json}): $5$ repeats $\times 32$ steps; Transformer prefills $L$ real tokens + $2$ warmup steps, while $L$-independent} \\
+\multicolumn{6}{l}{\footnotesize Spectral/SimpleGLA run a fixed $32$-token steady-state warmup loop; \texttt{reset\_peak\_memory\_stats()} is called after warmup/prefill.} \\
+\end{tabular}%
+}
+\end{table}
+
+Tables~5 and~6 yield two concrete systems takeaways:
+\begin{itemize}
+    \item \textbf{Training \& prefill (Table~5):} At $L=1{,}024$ in \texttt{FP32}, \texttt{Spectral Fast} runs $1.56\times$ faster than \texttt{ChongGrassmannLM} ($18{,}530$ vs.\ $11{,}880$\,tok/s) while saving $841.6$\,MB peak allocated VRAM ($2{,}631.4$ vs.\ $3{,}473.0$\,MB). In \texttt{BF16}, \texttt{Spectral Fast} reaches $25{,}239$\,tok/s ($2{,}305.4$\,MB), still trailing fused SDPA \texttt{TransformerLM} ($69{,}815$\,tok/s, $1{,}622.3$\,MB).
+    \item \textbf{Autoregressive decode memory vs.\ eager latency (Table~6):} Across $L=128 \to 4{,}096$, eager \texttt{SpectralGrassmannLM} holds a strictly flat $54.1\,\text{MiB}$ steady-state VRAM (measured after a $32$-token warmup, where the ring buffer is full and all recurrent tensor shapes are invariant to $L$, matching \texttt{SimpleGLA}'s flat $61.2\,\text{MiB}$), whereas KV-cached \texttt{TransformerLM} grows $3.45\times$ from $66.5$ to $229.2\,\text{MiB}$ ($4.24\times$ Spectral) and slows monotonically by $2.30\times$ ($496.0 \to 215.3$\,tok/s). Note that the $162.7\,\text{MiB}$ measured growth exceeds the $46.5\,\text{MiB}$ analytic KV-cache growth ($48.0\,\text{MiB} - 1.5\,\text{MiB}$) primarily because our \texttt{TransformerDecoderLayer.step()} appends via \texttt{torch.cat} (transiently holding $2\times$ the cache plus allocator fragmentation; a preallocated static KV cache would peak near $\approx 113.0\,\text{MiB}$ at $L=4{,}096$). Meanwhile, eager \texttt{SpectralGrassmannLM} sits at $41.2\text{--}41.7$\,tok/s ($\approx 24$\,ms/tok, $5.2\times\text{--}12\times$ slower than \texttt{TransformerLM} and $\approx 9\times$ slower than \texttt{SimpleGLA}) due to un-fused per-step linear-solve dispatches ($48$ global $8\times 8$, $36$ local $3\times 3$, and $12$ Cayley rotor $8\times 8$ solves per token across $6$ layers), which we leave for future fused-kernel optimization.
+\end{itemize}
+
+\section{Discussion: Runtime Considerations, Limitations, and Future Work}
+
+Starting from the goal of building a stronger, long-range version of Chong's Grassmann layer, our pivot into the convex PSD cone passed its primary engineering gate at $12\text{M}$ parameters. On Wikitext-2 at $\text{LR}=2\times 10^{-3}$ ($N=3$, active dropout), \texttt{SpectralGrassmannLM} beats our \texttt{ChongGrassmannLM} reimplementation by $45.50$ Test PPL ($276.50$ vs.\ $322.00$) with fewer parameters, remains stable up to $\text{LR}=4\times 10^{-3}$ ($235.12$ Test PPL, Seed~42), avoids inverse-angle gradient amplification in controlled \texttt{FP32}/\texttt{BF16}/\texttt{FP16} operator stress tests, and maintains a strictly flat $54.1\,\text{MiB}$ steady-state decode footprint to $L=4{,}096$---while trailing a regularized Post-LN \texttt{TransformerLM} ($246.05$ Test PPL) by $30.45$ PPL at $2\times 10^{-3}$. Passing this viability gate---while pinpointing eager solve latency and pure-recurrent associative recall as the remaining bottlenecks---is what motivates investing in custom fused kernels and larger-scale hybrid training in follow-on work.
+
+Five explicit limitations scope these findings at $12\text{M}$ parameters:
+\begin{enumerate}
+    \item \textbf{Single-seed high-LR sweep:} While Post-LN \texttt{TransformerLM} is strictly bracketed at $\text{LR}=2\times 10^{-3}$ (collapsing at $3\times 10^{-3}$ and $4\times 10^{-3}$), \texttt{SpectralGrassmannLM}'s $226.72 / 235.12$ result at $\text{LR}=4\times 10^{-3}$ is a Seed-42 check (full 3-seed averages are reported at $\text{LR}=2\times 10^{-3}$).
+    \item \textbf{Eager PyTorch latency:} Both training ($25.2\text{k}$ vs.\ $69.8\text{k}$\,tok/s \texttt{BF16}) and $B=1$ \texttt{step()} decode ($\approx 24$\,ms/tok vs.\ $2.0\text{--}4.6$\,ms/tok) trail fused SDPA Transformers until custom kernel fusion (Paper~2).
+    \item \textbf{Initialization sensitivity on MQAR:} Wide 3-seed variance ($\sigma = 23\text{--}35$\,pp) motivates multi-timescale gate initialization (Tallec \& Ollivier, 2018) and hybrid attention anchors (Paper~2).
+    \item \textbf{Fixed local offsets:} Paper~1 keeps Chong's offset schedule $\mathcal{W}=\{1,2,4,8,12,16\}$ fixed as a controlled baseline and defers per-slot causal ablation to Paper~3.
+    \item \textbf{Decode benchmark scope:} Table~6 measures steady-state \texttt{Spectral}/\texttt{SimpleGLA} VRAM after a fixed $32$-token warmup (where the $32$-token ring buffer is full and all state shapes are $L$-invariant) rather than matched $L$-token prefilling, and \texttt{TransformerLM}'s $229.2\,\text{MiB}$ peak reflects \texttt{torch.cat} KV-cache appending rather than a preallocated static cache ($\approx 113.0\,\text{MiB}$).
+\end{enumerate}
+
+\section{Conclusion and Where the Trilogy Goes Next}
+
+We set out to build a stronger, long-range successor to Chong's (2025) Grassmann Flow layer while preserving its geometric, attention-free spirit. Diagnosing why raw Pl\"ucker coordinates resist recurrent extension motivated our pivot into the convex PSD cone---and passing our $12\text{M}$-parameter viability gate delivers three core accomplishments:
+\begin{enumerate}
+    \item \textbf{Design-space autopsy:} Normalized Pl\"ucker wedges amplify gradients as $\mathcal{O}(1/\theta)$ on near-collinear unit vectors, while naive symmetric or linear extensions suffer from permutation blindness and non-closure under linear aggregation.
+    \item \textbf{Stabilized attention-free operator:} Ambient PSD relaxation with Tikhonov filtering ($\kappa(Z^\top Z+\gamma I_k) \le 1 + \|Z\|_2^2/\gamma$), $3\times 3$ local push-through solves (with $8\times 8$ global slot solves), $\mathrm{SO}(r)$ Cayley rotations, and $J=8$ gated EMA slots ($18.0\,\text{KiB}$ $L$-independent state at $r=8$) address these hazards.
+    \item \textbf{12M trade-off \& LR stability:} At $\text{LR}=2\times 10^{-3}$ ($N=3$), \texttt{SpectralGrassmannLM} reaches $276.50 \pm 3.91$ Test PPL ($264.43 \pm 4.41$ Val), improving over our \texttt{Chong} baseline ($322.00 \pm 0.50$ Test) by $45.50$ PPL while trailing \texttt{TransformerLM} ($246.05 \pm 1.83$ Test). Extending the Seed-42 sweep to $4\times 10^{-3}$ collapses Post-LN \texttt{TransformerLM} ($1{,}384.58$ Val) while \texttt{SpectralGrassmannLM} reaches $226.72$ Val / $235.12$ Test PPL, alongside strictly flat $54.1\,\text{MiB}$ steady-state $B=1$ decode VRAM across $L=128 \to 4{,}096$ (vs.\ $229.2\,\text{MiB}$, $3.45\times$ growth / $4.24\times$ Spectral, for KV-cached \texttt{TransformerLM}).
+\end{enumerate}
+
+The mathematical elegance of curved manifolds must not obscure the practical realities of numerical stability and hardware execution. By diagnosing the root causes of Chong's Grassmann Flow limitations and transitioning to ambient PSD relaxation, push-through Gram solves, Cayley rotations, and multi-slot associative memory, \textbf{SpectralGrassmannLM} provides a reproducible foundation for the trilogy.
+
+\textbf{Follow-On Papers in This Trilogy:} Having passed our $12\text{M}$-parameter feasibility gate, two open questions remain:
+\begin{itemize}
+    \item \textbf{Paper~2 (106M Hybrid Scaling \& Custom Kernels):} Can this architecture scale to $106\text{M}$ parameters and $10\text{B}$ tokens against Mamba-2 with custom CUDA/Triton kernels, and what role must Attention anchors still play?
+    \item \textbf{Paper~3 (Zero-Attention Multi-Regime Telemetry):} When Attention is stripped out completely ($0$ anchors), how does pure \texttt{SpectralGrassmann} compare against Mamba-2 and Transformers on continuous multi-regime industrial telemetry (NASA C-MAPSS turbofan \texttt{FD002}/\texttt{FD004}) versus long-context biosignals (\texttt{PhysioNet} EEG/ECG)?
+\end{itemize}
+
+\section*{Author's Note: Human--AI Research Methodology}
+
+This project was developed through an iterative \textbf{Human--AI Systems Architecture} workflow:
+\begin{itemize}
+    \item \textbf{Conceptual Intuition, Systems Engineering \& Verification (Gregory J. Viviano):} Identified the feature-loss bottleneck in Chong's \textit{Grassmann Flows}, proposed rotating higher-dimensional features across sequence offsets, executed all PyTorch training and ablation sweeps, audited all unit tests, and served as final arbiter of all mathematical and empirical claims.
+    \item \textbf{Mathematical Formalization \& Adversarial Review:} AI assistants (Google Gemini, OpenAI ChatGPT, and Anthropic Claude) assisted with linear-algebra formalization, code-to-paper auditing, and adversarial peer review.
+\end{itemize}
+
+\textit{All mathematical operators and empirical claims in this repository have been independently verified by the author through deterministic PyTorch unit tests (exact causality, parallel-vs.-sequential scan equivalence, and $\mathrm{SO}(r)$ orthogonality) and manifest/fact checks (\texttt{scripts/verify\_claims.py}, \texttt{scripts/audit\_paper\_facts.py}).}
+
+\section*{References}
+\begin{itemize}
+    \item Blelloch, G. E. (1990). Prefix sums and their applications. In \textit{Synthesis of Parallel Algorithms}, Morgan Kaufmann, pp.~35--60.
+    \item Cayley, A. (1846). Sur quelques propri\'et\'es des d\'eterminants gauches. \textit{Journal f\"ur die reine und angewandte Mathematik}, 32, 119--123.
+    \item Chong, Z. (2025). Attention is not what you need: Grassmann flows as an attention-free alternative for sequence modeling. \textit{arXiv preprint arXiv:2512.19428}.
+    \item Dao, T., Fu, D. Y., Ermon, S., Rudra, A., \& R{\'e}, C. (2022). FlashAttention: Fast and memory-efficient exact attention with IO-awareness. \textit{Advances in Neural Information Processing Systems (NeurIPS)}, 35.
+    \item Gu, A., \& Dao, T. (2023). Mamba: Linear-time sequence modeling with selective state spaces. \textit{arXiv preprint arXiv:2312.00752}.
+    \item Helfrich, K., Willmott, D., \& Ye, Q. (2018). Orthogonal recurrent neural networks with scaled Cayley transform. \textit{International Conference on Machine Learning (ICML)}, pp.~1969--1978.
+    \item Howard, J., \& Gugger, S. (2020). \textit{Deep Learning for Coders with fastai and PyTorch: AI Applications Without a PhD}. O'Reilly Media (\texttt{https://course.fast.ai}).
+    \item Loshchilov, I., \& Hutter, F. (2019). Decoupled weight decay regularization. \textit{International Conference on Learning Representations (ICLR)}.
+    \item Merity, S., Xiong, C., Bradbury, J., \& Socher, R. (2017). Pointer sentinel mixture models. \textit{International Conference on Learning Representations (ICLR)}.
+    \item Schlag, I., Irie, K., \& Schmidhuber, J. (2021). Linear transformers are secretly fast weight programmers. \textit{International Conference on Machine Learning (ICML)}, pp.~9355--9366.
+    \item Su, J., Lu, Y., Pan, S., Murtadha, A., Wen, B., \& Liu, Y. (2024). RoFormer: Enhanced transformer with rotary position embedding. \textit{Neurocomputing}, 568, 127018.
+    \item Tallec, C., \& Ollivier, Y. (2018). Can recurrent neural networks warp time? \textit{International Conference on Learning Representations (ICLR)}.
+    \item Tikhonov, A. N., \& Arsenin, V. Y. (1977). \textit{Solutions of Ill-Posed Problems}. V.~H.~Winston \& Sons, Washington, D.C.
+    \item Vaswani, A., Shazeer, N., Parmar, N., Uszkoreit, J., Jones, L., Gomez, A. N., Kaiser, {\L}., \& Polosukhin, I. (2017). Attention is all you need. \textit{Advances in Neural Information Processing Systems (NeurIPS)}, 30.
+    \item Woodbury, M. A. (1950). Inverting modified matrices. \textit{Memorandum Report 42}, Statistical Research Group, Princeton University.
+    \item Yang, S., Wang, B., Shen, Y., Panda, R., \& Kim, Y. (2024). Gated linear attention transformers with hardware-efficient training. \textit{International Conference on Machine Learning (ICML)}.
+    \item Zhang, Y., Yang, S., Zhu, R., Zhang, Y., Cui, L., Wang, Y., Wang, B., Shi, F., Wang, B., Bi, W., Zhou, P., \& Fu, G. (2024). Gated slot attention for efficient linear-time sequence modeling. \textit{Advances in Neural Information Processing Systems (NeurIPS)}, 37.
+\end{itemize}
+
+\end{document}

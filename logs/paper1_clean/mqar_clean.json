@@ -1,0 +1,56 @@
+{
+  "epochs": 50,
+  "n_train": 6000,
+  "n_val": 400,
+  "seeds": [
+    42,
+    1337,
+    2026
+  ],
+  "results": {
+    "64": {
+      "TransformerLM": {
+        "acc_mean": 99.83,
+        "acc_std": 0.29,
+        "ce_mean": 0.0085
+      },
+      "GatedLinearAttentionLM": {
+        "acc_mean": 9.17,
+        "acc_std": 0.76,
+        "ce_mean": 2.8185
+      },
+      "Spectral_r16_Chrono": {
+        "acc_mean": 52.25,
+        "acc_std": 23.38,
+        "ce_mean": 0.9642
+      },
+      "Spectral_GlobalOnly_r16_Chrono": {
+        "acc_mean": 53.92,
+        "acc_std": 26.71,
+        "ce_mean": 1.0062
+      }
+    },
+    "256": {
+      "TransformerLM": {
+        "acc_mean": 75.75,
+        "acc_std": 28.63,
+        "ce_mean": 1.2636
+      },
+      "GatedLinearAttentionLM": {
+        "acc_mean": 10.42,
+        "acc_std": 1.01,
+        "ce_mean": 2.8003
+      },
+      "Spectral_r16_Chrono": {
+        "acc_mean": 62.92,
+        "acc_std": 28.98,
+        "ce_mean": 2.0007
+      },
+      "Spectral_GlobalOnly_r16_Chrono": {
+        "acc_mean": 59.17,
+        "acc_std": 35.38,
+        "ce_mean": 0.8796
+      }
+    }
+  }
+}

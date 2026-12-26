@@ -1,0 +1,121 @@
+# Paper 1 Claim-to-Artifact Manifest (Wave 1 Public Release)
+# Binds numeric claims in paper_systems/01_grassmann_autopsy_and_stabilization.tex to logs/.
+
+claims:
+- id: paper1_t1_chong_val_mean
+  tex_file: paper_systems/01_grassmann_autopsy_and_stabilization.tex
+  tex_literal: '314.25'
+  json_file: logs/paper1_clean/patch_c2_dropout_lr.json
+  json_path:
+  - multiseed_wired
+  - ChongGrassmannLM
+  - summary
+  - val_ppl_mean
+  expected: 314.25
+  tol: 0.01
+- id: paper1_t1_transformer_val_mean
+  tex_file: paper_systems/01_grassmann_autopsy_and_stabilization.tex
+  tex_literal: '238.25'
+  json_file: logs/paper1_clean/patch_c2_dropout_lr.json
+  json_path:
+  - multiseed_wired
+  - TransformerLM
+  - summary
+  - val_ppl_mean
+  expected: 238.25
+  tol: 0.01
+- id: paper1_t1_spectral_val_mean
+  tex_file: paper_systems/01_grassmann_autopsy_and_stabilization.tex
+  tex_literal: '264.43'
+  json_file: logs/paper1_clean/patch_c2_dropout_lr.json
+  json_path:
+  - spectral_lr2e3_multiseed
+  - summary
+  - val_ppl_mean
+  expected: 264.43
+  tol: 0.01
+- id: paper1_t1_spectral_test_mean
+  tex_file: paper_systems/01_grassmann_autopsy_and_stabilization.tex
+  tex_literal: '276.50'
+  json_file: logs/paper1_clean/patch_c2_dropout_lr.json
+  json_path:
+  - spectral_lr2e3_multiseed
+  - summary
+  - test_ppl_mean
+  expected: 276.5
+  tol: 0.01
+- id: paper1_t5_spectral_fast_fp32_tps
+  tex_file: paper_systems/01_grassmann_autopsy_and_stabilization.tex
+  tex_literal: 18{,}530
+  json_file: logs/paper1_clean/systems_decode_clean.json
+  json_path:
+  - train_prefill
+  - Spectral_Fast_FP32
+  - '1024'
+  - train_tok_s_mean
+  expected: 18530.2
+  tol: 1.0
+- id: paper1_t5_spectral_fast_bf16_tps
+  tex_file: paper_systems/01_grassmann_autopsy_and_stabilization.tex
+  tex_literal: 25{,}239
+  json_file: logs/paper1_clean/systems_decode_clean.json
+  json_path:
+  - train_prefill
+  - Spectral_Fast_BF16
+  - '1024'
+  - train_tok_s_mean
+  expected: 25238.7
+  tol: 1.0
+- id: paper1_t6_spectral_step_vram
+  tex_file: paper_systems/01_grassmann_autopsy_and_stabilization.tex
+  tex_literal: '54.1'
+  json_file: logs/paper1_clean/step_decode_verified.json
+  json_path:
+  - Spectral_step_FP32
+  - '4096'
+  - peak_alloc_mb
+  expected: 54.1
+  tol: 0.1
+- id: paper1_t6_transformer_kv_vram
+  tex_file: paper_systems/01_grassmann_autopsy_and_stabilization.tex
+  tex_literal: '229.2'
+  json_file: logs/paper1_clean/step_decode_verified.json
+  json_path:
+  - Transformer_KV_step_FP32
+  - '4096'
+  - peak_alloc_mb
+  expected: 229.2
+  tol: 0.1
+- id: paper1_c3_spectral_lr4e3_val
+  tex_file: paper_systems/01_grassmann_autopsy_and_stabilization.tex
+  tex_literal: '226.72'
+  json_file: logs/paper1_clean/patch_c3_lr_bracket.json
+  json_path:
+  - runs
+  - SpectralGrassmannLM
+  - lr=4e-03_d=0.2
+  - best_val_ppl
+  expected: 226.72
+  tol: 0.01
+- id: paper1_c3_spectral_lr4e3_test
+  tex_file: paper_systems/01_grassmann_autopsy_and_stabilization.tex
+  tex_literal: '235.12'
+  json_file: logs/paper1_clean/patch_c3_lr_bracket.json
+  json_path:
+  - runs
+  - SpectralGrassmannLM
+  - lr=4e-03_d=0.2
+  - test_ppl
+  expected: 235.12
+  tol: 0.01
+- id: paper1_c3_transformer_lr3e3_collapse
+  tex_file: paper_systems/01_grassmann_autopsy_and_stabilization.tex
+  tex_literal: '756.40'
+  json_file: logs/paper1_clean/patch_c3_lr_bracket.json
+  json_path:
+  - runs
+  - TransformerLM
+  - lr=3e-03_d=0.1
+  - best_val_ppl
+  expected: 756.4
+  tol: 0.01

@@ -1,0 +1,139 @@
+{
+  "ChongGrassmannLM (30-Ep Best)": {
+    "checkpoint": "checkpoints\\ChongGrassmannLM_best.pt",
+    "validation": {
+      "clean_ce": 6.3309,
+      "clean_ppl": 561.68,
+      "scrambled_ce": 8.7612,
+      "scrambled_ppl": 6381.87,
+      "delta_ppl": 5820.2,
+      "relative_increase_pct": 1036.2
+    },
+    "held_out_test": {
+      "clean_ce": 6.3785,
+      "clean_ppl": 589.03,
+      "scrambled_ce": 8.8599,
+      "scrambled_ppl": 7044.01,
+      "delta_ppl": 6454.97,
+      "relative_increase_pct": 1095.9
+    }
+  },
+  "TransformerLM (30-Ep Best)": {
+    "checkpoint": "checkpoints\\TransformerLM_best.pt",
+    "validation": {
+      "clean_ce": 6.1758,
+      "clean_ppl": 480.97,
+      "scrambled_ce": 8.6261,
+      "scrambled_ppl": 5575.54,
+      "delta_ppl": 5094.58,
+      "relative_increase_pct": 1059.2
+    },
+    "held_out_test": {
+      "clean_ce": 6.2244,
+      "clean_ppl": 504.93,
+      "scrambled_ce": 8.7282,
+      "scrambled_ppl": 6174.85,
+      "delta_ppl": 5669.93,
+      "relative_increase_pct": 1122.9
+    }
+  },
+  "SpectralGrassmannLM (30-Ep Best)": {
+    "checkpoint": "checkpoints\\SpectralGrassmannLM_best.pt",
+    "validation": {
+      "clean_ce": 5.878,
+      "clean_ppl": 357.09,
+      "scrambled_ce": 9.4511,
+      "scrambled_ppl": 12721.89,
+      "delta_ppl": 12364.81,
+      "relative_increase_pct": 3462.7
+    },
+    "held_out_test": {
+      "clean_ce": 5.9524,
+      "clean_ppl": 384.66,
+      "scrambled_ce": 9.5987,
+      "scrambled_ppl": 14745.32,
+      "delta_ppl": 14360.66,
+      "relative_increase_pct": 3733.4
+    }
+  },
+  "M0_Full (12-Ep Ablation: Rotors=Yes, J=8, P_gamma)": {
+    "checkpoint": "checkpoints\\M0_Full_best.pt",
+    "validation": {
+      "clean_ce": 6.0878,
+      "clean_ppl": 440.45,
+      "scrambled_ce": 8.6243,
+      "scrambled_ppl": 5565.45,
+      "delta_ppl": 5125.0,
+      "relative_increase_pct": 1163.6
+    },
+    "held_out_test": {
+      "clean_ce": 6.1374,
+      "clean_ppl": 462.85,
+      "scrambled_ce": 8.7326,
+      "scrambled_ppl": 6201.68,
+      "delta_ppl": 5738.83,
+      "relative_increase_pct": 1239.9
+    }
+  },
+  "M1_NoRotors (12-Ep Ablation: Rotors=No, J=8, P_gamma)": {
+    "checkpoint": "checkpoints\\M1_NoRotors_best.pt",
+    "validation": {
+      "clean_ce": 6.1323,
+      "clean_ppl": 460.51,
+      "scrambled_ce": 8.6284,
+      "scrambled_ppl": 5588.04,
+      "delta_ppl": 5127.52,
+      "relative_increase_pct": 1113.4
+    },
+    "held_out_test": {
+      "clean_ce": 6.1889,
+      "clean_ppl": 487.33,
+      "scrambled_ce": 8.7258,
+      "scrambled_ppl": 6159.67,
+      "delta_ppl": 5672.34,
+      "relative_increase_pct": 1164.0
+    }
+  },
+  "M2_SingleSlot (12-Ep Ablation: Rotors=Yes, J=1, P_gamma)": {
+    "checkpoint": "checkpoints\\M2_SingleSlot_best.pt",
+    "validation": {
+      "clean_ce": 6.1292,
+      "clean_ppl": 459.07,
+      "scrambled_ce": 8.6739,
+      "scrambled_ppl": 5848.02,
+      "delta_ppl": 5388.95,
+      "relative_increase_pct": 1173.9
+    },
+    "held_out_test": {
+      "clean_ce": 6.1793,
+      "clean_ppl": 482.67,
+      "scrambled_ce": 8.7744,
+      "scrambled_ppl": 6466.44,
+      "delta_ppl": 5983.77,
+      "relative_increase_pct": 1239.7
+    }
+  },
+  "M3_NoSpectral (12-Ep Ablation: Rotors=Yes, J=8, RawCov)": {
+    "checkpoint": "checkpoints\\M3_NoSpectral_best.pt",
+    "validation": {
+      "clean_ce": 6.1132,
+      "clean_ppl": 451.77,
+      "scrambled_ce": 8.7177,
+      "scrambled_ppl": 6110.1,
+      "delta_ppl": 5658.33,
+      "relative_increase_pct": 1252.5
+    },
+    "held_out_test": {
+      "clean_ce": 6.1662,
+      "clean_ppl": 476.38,
+      "scrambled_ce": 8.8258,
+      "scrambled_ppl": 6807.4,
+      "delta_ppl": 6331.02,
+      "relative_increase_pct": 1329.0
+    }
+  },
+  "synthetic_order_discrimination": {
+    "Unrotated Subspace Operator (Q_ell = I_r, Order-Blind)": 49.5,
+    "Cayley Rotor Subspace Operator (Q_ell in SO(r))": 100.0
+  }
+}

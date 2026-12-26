@@ -1,0 +1,45 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+.venv/
+
+# PyTorch Checkpoints (store in cloud/Drive, not git)
+checkpoints/*.pt
+checkpoints/*.bin
+
+# Pytest / Testing
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# LaTeX build artifacts
+*.aux
+*.log
+*.out
+*.toc
+*.bbl
+*.blg
+*.synctex.gz
+
+dist/
+build/
+*.egg-info/
+
+
+# IDE
+.idea/
+
+# Keep-awake script
+keep_awake.ps1
+
+
+data/*.bin
+logs/frontier_audit_raw.json
