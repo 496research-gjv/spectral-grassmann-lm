@@ -6,6 +6,7 @@ authors:
     given-names: "Gregory J."
     orcid: "https://orcid.org/0009-0004-9652-282X"
 version: "1.0.0-paper1"
+doi: "10.5281/zenodo.25661537"
 date-released: "2026-12-21"
 license: MIT
 repository-code: "https://github.com/496research-gjv/spectral-grassmann-lm"

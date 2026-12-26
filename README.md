@@ -1,5 +1,6 @@
 # SpectralGrassmannLM
 
+[![DOI](https://zenodo.org/badge/github/1512706273.svg)](https://doi.org/10.5281/zenodo.25661537)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Human-AI Research Methodology: Documented](https://img.shields.io/badge/Human--AI%20Research%20Methodology-Documented-blue.svg)](#research-methodology--ai-transparency)
 
@@ -128,6 +129,7 @@ This project was developed through an iterative **Human–AI Systems Architectur
   author={Viviano, Gregory J.},
   journal={Preprint},
   year={2026},
+  doi={10.5281/zenodo.25661537},
   url={https://github.com/496research-gjv/spectral-grassmann-lm}
 }
 ```
